@@ -6,11 +6,8 @@
  */
 
 // 1. MQTT BROKER CONFIGURATION
+// Địa chỉ broker (wss://), tài khoản MQTT và khóa ký lấy từ hộp thoại Bảo mật (security.js).
 const MQTT_CONFIG = {
-  host: 'broker.hivemq.com',
-  port: 8884, // WebSocket Secure (WSS)
-  path: '/mqtt',
-  protocol: 'wss',
   clientId: 'TapHoaWeb_' + Math.random().toString(16).substring(2, 10),
   topicTelemetry: 'nhom22/smartshelf/telemetry',
   topicCmd: 'nhom22/smartshelf/cmd'
@@ -33,6 +30,7 @@ let shelfState = {
 let mqttClient = null;
 let isDemoMode = false;
 let demoInterval = null;
+let lastHardwareTelemetryAt = 0;
 let currentChartMode = 'weight'; // 'weight' or 'qty'
 let currentCategoryFilter = 'ALL';
 let historicalLogs = [];
@@ -71,6 +69,15 @@ function normalizeShelfId(id) {
   return id;
 }
 
+// Telemetry được xác minh chữ ký HMAC khi đã nhập khóa; dù vậy mọi chuỗi nhận từ MQTT
+// vẫn được escape trước khi chèn bằng innerHTML (phòng thủ nhiều lớp).
+const VALID_SHELF_ID = /^K(0[1-9]|10)$/;
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[ch]);
+}
+
 // ==============================================================================
 // 3. INITIALIZATION & DOM READY
 // ==============================================================================
@@ -99,8 +106,20 @@ document.addEventListener('DOMContentLoaded', () => {
   // Setup Event Listeners
   setupEventListeners();
 
-  // Connect to MQTT Broker
-  connectMQTT();
+  // Nạp khóa ký của phiên (nếu đã nhập), rồi kết nối MQTT Broker
+  document.getElementById('btn-security')?.addEventListener('click', openSecurityModal);
+  initSigningKey().catch(err => console.error('[SECURITY]', err)).finally(() => {
+    updateSecurityBadge();
+    connectMQTT();
+  });
+
+  setInterval(() => {
+    const sourceNote = document.getElementById('telemetry-source-note');
+    if (!isDemoMode && lastHardwareTelemetryAt && Date.now() - lastHardwareTelemetryAt > 8000 && sourceNote) {
+      sourceNote.textContent = 'ESP32 chưa gửi telemetry trong hơn 8 giây; dữ liệu đang hiển thị có thể đã cũ.';
+      sourceNote.style.color = '#ef4444';
+    }
+  }, 2000);
 
   // Initial render with default values
   updateUIWithTelemetry({
@@ -121,7 +140,7 @@ function connectMQTT() {
   if (statusBadge) statusBadge.className = 'status-badge connecting';
   if (statusText) statusText.textContent = 'Đang kết nối Broker...';
 
-  const connectUrl = `${MQTT_CONFIG.protocol}://${MQTT_CONFIG.host}:${MQTT_CONFIG.port}${MQTT_CONFIG.path}`;
+  const connectUrl = getBrokerUrl();
   console.log('[MQTT] Connecting to:', connectUrl);
 
   try {
@@ -129,14 +148,15 @@ function connectMQTT() {
       clientId: MQTT_CONFIG.clientId,
       clean: true,
       connectTimeout: 7000,
-      reconnectPeriod: 5000
+      reconnectPeriod: 5000,
+      ...getMqttCredentials()
     });
 
     mqttClient.on('connect', () => {
-      console.log('[MQTT] Connected successfully to HiveMQ!');
+      console.log('[MQTT] Connected to', connectUrl);
       if (statusBadge) statusBadge.className = 'status-badge connected';
       if (statusText) statusText.textContent = 'MQTT Đã kết nối';
-      showToast('Đã kết nối thành công tới MQTT Broker (HiveMQ)', 'success');
+      showToast('Đã kết nối MQTT Broker qua TLS (wss)', 'success');
 
       // Subscribe to telemetry topic
       mqttClient.subscribe(MQTT_CONFIG.topicTelemetry, (err) => {
@@ -148,14 +168,27 @@ function connectMQTT() {
       });
     });
 
-    mqttClient.on('message', (topic, message) => {
-      if (topic === MQTT_CONFIG.topicTelemetry) {
-        try {
-          const payload = JSON.parse(message.toString());
+    mqttClient.on('message', async (topic, message) => {
+      if (topic !== MQTT_CONFIG.topicTelemetry || isDemoMode) return;
+      const raw = message.toString();
+      try {
+        if (hasSigningKey()) {
+          // Có khóa: chỉ nhận bản tin có chữ ký đúng và còn mới.
+          const result = await verifyTelemetry(raw);
+          if (!result.ok) {
+            reportRejectedTelemetry(result.reason);
+            return;
+          }
+          result.data.verified = true;
+          updateUIWithTelemetry(result.data, true);
+        } else {
+          // Chưa có khóa: vẫn hiển thị để xem nhanh, nhưng đánh dấu chưa xác minh.
+          const payload = JSON.parse(raw);
+          payload.verified = false;
           updateUIWithTelemetry(payload, true);
-        } catch (e) {
-          console.warn('[MQTT PARSE ERROR]:', e);
         }
+      } catch (e) {
+        console.warn('[MQTT PARSE ERROR]:', e);
       }
     });
 
@@ -179,19 +212,27 @@ function connectMQTT() {
   }
 }
 
-// Send Command via MQTT
-function publishCommand(cmdObj) {
-  const jsonStr = JSON.stringify(cmdObj);
-  if (mqttClient && mqttClient.connected) {
-    mqttClient.publish(MQTT_CONFIG.topicCmd, jsonStr);
-    console.log('[MQTT PUB CMD] ->', MQTT_CONFIG.topicCmd, jsonStr);
-    showToast(`Đã gửi lệnh [${cmdObj.cmd.toUpperCase()}] xuống Kệ ${cmdObj.id}!`, 'success');
-  } else {
-    showToast(`Đã ghi nhận lệnh [${cmdObj.cmd.toUpperCase()}] cho Kệ ${cmdObj.id}!`, 'info');
-  }
+function reconnectMQTT() {
+  if (mqttClient) mqttClient.end(true);
+  connectMQTT();
+}
 
-  // Simulate hardware response immediately
-  simulateHardwareResponse(cmdObj);
+// Send Command via MQTT: lệnh luôn được ký HMAC; ESP32 từ chối lệnh không có chữ ký hợp lệ.
+async function publishCommand(cmdObj) {
+  if (!hasSigningKey()) {
+    showToast('Cần nhập khóa bảo mật (nút Bảo mật) trước khi gửi lệnh.', 'error');
+    openSecurityModal();
+    return;
+  }
+  if (!mqttClient || !mqttClient.connected) {
+    showToast('Chưa gửi được lệnh: dashboard chưa kết nối MQTT.', 'error');
+    return;
+  }
+  const signed = await signCommand(cmdObj);
+  mqttClient.publish(MQTT_CONFIG.topicCmd, signed);
+  console.log('[MQTT PUB CMD] ->', MQTT_CONFIG.topicCmd, cmdObj.cmd, cmdObj.id || '');
+  const target = cmdObj.id ? ` xuống Kệ ${cmdObj.id}` : '';
+  showToast(`Đã gửi lệnh [${cmdObj.cmd.toUpperCase()}]${target} (đã ký)`, 'success');
 }
 
 // ==============================================================================
@@ -226,8 +267,8 @@ function renderShelfCards() {
       <div class="shelf-header">
         <div class="shelf-title-wrap">
           <span class="shelf-badge">${shelf.id}</span>
-          <span class="shelf-cat-badge">${shelf.category || 'Tạp hóa'}</span>
-          <h3 class="shelf-name" id="name-${shelf.id}">${shelf.name}</h3>
+          <span class="shelf-cat-badge">${escapeHtml(shelf.category || 'Tạp hóa')}</span>
+          <h3 class="shelf-name" id="name-${shelf.id}">${escapeHtml(shelf.name)}</h3>
         </div>
         <span class="stock-pill ${shelf.low_stock ? 'low-stock' : 'in-stock'}" id="pill-${shelf.id}">
           ${shelf.low_stock ? 'THIẾU HÀNG!' : 'ĐỦ HÀNG'}
@@ -263,14 +304,6 @@ function renderShelfCards() {
         <div class="shelf-unit-info">
           <i class="fa-solid fa-scale-balanced"></i> 1 món: <strong id="unit-${shelf.id}">${shelf.unit}</strong>g
         </div>
-        <div class="quick-sim-buttons">
-          <button class="btn-mini-sim buy" onclick="quickAdjustQty('${shelf.id}', -1)" title="Mô phỏng khách mua 1 món">
-            <i class="fa-solid fa-minus"></i> Mua
-          </button>
-          <button class="btn-mini-sim restock" onclick="quickAdjustQty('${shelf.id}', 1)" title="Bổ sung thêm 1 món vào kệ">
-            <i class="fa-solid fa-plus"></i> Nhập
-          </button>
-        </div>
         <div class="shelf-btn-group">
           <button class="btn-card-action btn-tare" onclick="sendTareCmd('${shelf.id}')" title="Hiệu chuẩn 0g cho kệ ${shelf.id}">
             <i class="fa-solid fa-bullseye"></i> Tare
@@ -299,39 +332,35 @@ function filterCategory(cat) {
   renderShelfCards();
 }
 
-// Quick adjust qty (+1 or -1) for live demonstration
-function quickAdjustQty(shelfId, delta) {
-  const normId = normalizeShelfId(shelfId);
-  const s = shelfState[normId];
-  if (!s) return;
-
-  s.qty = Math.max(0, s.qty + delta);
-  s.weight = Math.round(s.qty * s.unit);
-  s.low_stock = (s.qty <= s.min);
-
-  updateUIWithTelemetry({
-    device: 'TapHoa_InteractiveDemo',
-    uptime: Math.floor(performance.now() / 1000),
-    shelves: Object.values(shelfState),
-    total_alerts: Object.values(shelfState).filter(x => x.low_stock).length
-  }, true);
-
-  const actionText = delta > 0 ? `Đã bổ sung +1 ${s.name}` : `Khách đã mua 1 ${s.name}`;
-  showToast(`${actionText} (Còn ${s.qty} món)`, delta > 0 ? 'success' : 'info');
-}
-
 // ==============================================================================
 // 6. PROCESS TELEMETRY & UPDATE UI
 // ==============================================================================
 function updateUIWithTelemetry(data, saveToHistory = true) {
   if (!data || !data.shelves) return;
 
+  const sourceNote = document.getElementById('telemetry-source-note');
+  if (sourceNote) {
+    const source = data.source || (String(data.device || '').includes('Giả lập') ? 'browser-demo' : 'unknown');
+    if (source === 'hardware') lastHardwareTelemetryAt = Date.now();
+    const verifyLabel = data.verified ? ' • đã xác minh chữ ký' : ' • CHƯA XÁC MINH (chưa nhập khóa)';
+    sourceNote.textContent = source === 'hardware'
+      ? `Dữ liệu cảm biến ESP32 • nhận lúc ${new Date().toLocaleTimeString('vi-VN')}${verifyLabel}`
+      : source === 'browser-demo'
+        ? 'ĐANG MÔ PHỎNG TRÊN TRÌNH DUYỆT — số liệu không đến từ cảm biến.'
+        : source === 'browser-preview'
+          ? 'Bản xem trước giao diện — chưa xác nhận số liệu từ ESP32.'
+        : 'Dữ liệu mẫu/đang chờ ESP32 gửi telemetry; chưa xác nhận đây là số đo thật.';
+    sourceNote.style.color = (source === 'hardware' && data.verified) ? '#10b981' : '#f59e0b';
+  }
+
   let totalQty = 0;
   let totalWeight = 0;
   let alertShelves = 0;
 
   data.shelves.forEach(rawShelf => {
-    const id = normalizeShelfId(rawShelf.id);
+    const id = normalizeShelfId(String(rawShelf.id || ''));
+    // Bỏ qua mã kệ lạ: mã kệ được dùng làm id phần tử và trong thuộc tính onclick
+    if (!VALID_SHELF_ID.test(id)) return;
     const existing = shelfState[id] || {};
 
     const qty = rawShelf.qty !== undefined ? Number(rawShelf.qty) : (existing.qty || 0);
@@ -451,7 +480,7 @@ function generateAnalyticsInsights(shelves, alertCount) {
   const lowList = shelves.filter(s => s.low_stock);
   const adviceItems = lowList.map(s => {
     const deficit = Math.max(s.min - s.qty, 1);
-    return `<li><strong>Kệ ${s.id} [${s.category}] - ${s.name}</strong>: Hiện còn <strong>${s.qty} món</strong> (Dưới ngưỡng ${s.min}). 👉 Cần nhập thêm tối thiểu <strong>+${deficit} món</strong>.</li>`;
+    return `<li><strong>Kệ ${s.id} [${escapeHtml(s.category)}] - ${escapeHtml(s.name)}</strong>: Hiện còn <strong>${s.qty} món</strong> (ngưỡng báo ${s.min}, cảnh báo khi không vượt quá ngưỡng). 👉 Cần nhập thêm tối thiểu <strong>+${deficit} món</strong>.</li>`;
   }).join('');
 
   analysisEl.innerHTML = `
@@ -564,7 +593,7 @@ function renderControlButtons() {
   if (tareContainer) {
     tareContainer.innerHTML = shelves.map(s => `
       <button class="btn-action" onclick="sendTareCmd('${s.id}')" style="font-size: 13px; padding: 7px 12px;">
-        <i class="fa-solid fa-rotate-left"></i> Tare ${s.id} (${s.name})
+        <i class="fa-solid fa-rotate-left"></i> Tare ${s.id} (${escapeHtml(s.name)})
       </button>
     `).join('');
   }
@@ -584,7 +613,7 @@ function populateModalShelfOptions() {
 
   const shelves = Object.values(shelfState);
   select.innerHTML = shelves.map(s => `
-    <option value="${s.id}">${s.id}: ${s.name} (${s.unit}g, min=${s.min})</option>
+    <option value="${s.id}">${s.id}: ${escapeHtml(s.name)} (${escapeHtml(s.unit)}g, min=${escapeHtml(s.min)})</option>
   `).join('');
 }
 
@@ -692,6 +721,7 @@ function toggleDemoMode() {
 
       updateUIWithTelemetry({
         device: 'ESP32_SmartShelf_10Tiers (Giả lập)',
+        source: 'browser-demo',
         store: 'TapHoaSmart_Q7',
         uptime: dummyUptime,
         shelves: simulatedShelves,
@@ -702,36 +732,14 @@ function toggleDemoMode() {
     if (btn) btn.classList.remove('active-demo');
     if (btnText) btnText.textContent = 'Bật Giả lập (Demo)';
     clearInterval(demoInterval);
+    const sourceNote = document.getElementById('telemetry-source-note');
+    if (sourceNote) {
+      sourceNote.textContent = 'Đã dừng mô phỏng trình duyệt; đang chờ telemetry mới từ ESP32.';
+      sourceNote.style.color = '#f59e0b';
+    }
+    if (mqttClient && mqttClient.connected) sendSyncCmd();
     showToast('Đã TẮT chế độ Mô phỏng.', 'info');
   }
-}
-
-function simulateHardwareResponse(cmdObj) {
-  const normId = normalizeShelfId(cmdObj.id);
-  const s = shelfState[normId];
-  if (!s) return;
-
-  if (cmdObj.cmd === 'tare') {
-    s.weight = 0;
-    s.qty = 0;
-    s.low_stock = true;
-  } else if (cmdObj.cmd === 'set') {
-    if (cmdObj.name) s.name = cmdObj.name;
-    if (cmdObj.unit) s.unit = cmdObj.unit;
-    if (cmdObj.min !== undefined) s.min = cmdObj.min;
-    s.qty = Math.round(s.weight / s.unit);
-    s.low_stock = (s.qty <= s.min);
-  }
-
-  updateUIWithTelemetry({
-    device: 'TapHoa_CommandResponse',
-    store: 'TapHoaSmart_Q7',
-    uptime: Math.floor(performance.now() / 1000),
-    shelves: Object.values(shelfState),
-    total_alerts: Object.values(shelfState).filter(x => x.low_stock).length
-  }, true);
-
-  renderControlButtons();
 }
 
 // ==============================================================================
@@ -798,13 +806,13 @@ function renderHistoryTable() {
 
   tbody.innerHTML = filtered.slice(0, 35).map(row => `
     <tr>
-      <td style="font-family: var(--font-mono); color: var(--text-dim);">${row.date} ${row.time}</td>
-      <td><span class="shelf-badge">${row.id}</span></td>
-      <td><strong>${row.name}</strong> <small style="color:var(--text-dim)">(${row.category})</small></td>
-      <td style="font-family: var(--font-mono);">${row.weight}g</td>
-      <td style="font-family: var(--font-mono);">${row.unit}g</td>
-      <td style="font-family: var(--font-mono); font-weight: bold;">${row.qty}</td>
-      <td style="font-family: var(--font-mono);">${row.min}</td>
+      <td style="font-family: var(--font-mono); color: var(--text-dim);">${escapeHtml(row.date)} ${escapeHtml(row.time)}</td>
+      <td><span class="shelf-badge">${escapeHtml(row.id)}</span></td>
+      <td><strong>${escapeHtml(row.name)}</strong> <small style="color:var(--text-dim)">(${escapeHtml(row.category)})</small></td>
+      <td style="font-family: var(--font-mono);">${escapeHtml(row.weight)}g</td>
+      <td style="font-family: var(--font-mono);">${escapeHtml(row.unit)}g</td>
+      <td style="font-family: var(--font-mono); font-weight: bold;">${escapeHtml(row.qty)}</td>
+      <td style="font-family: var(--font-mono);">${escapeHtml(row.min)}</td>
       <td>
         ${row.low_stock 
           ? '<span class="stock-pill low-stock" style="font-size: 10px; padding: 2px 8px;">THIẾU HÀNG</span>' 
@@ -926,10 +934,12 @@ function showToast(message, type = 'info') {
     info: 'fa-circle-info'
   };
 
-  toast.innerHTML = `
-    <i class="fa-solid ${iconMap[type] || 'fa-bell'}"></i>
-    <span>${message}</span>
-  `;
+  // Thông báo có thể chứa tên sản phẩm nhận từ MQTT, nên gán bằng textContent
+  const icon = document.createElement('i');
+  icon.className = `fa-solid ${iconMap[type] || 'fa-bell'}`;
+  const text = document.createElement('span');
+  text.textContent = message;
+  toast.append(icon, text);
 
   container.appendChild(toast);
 
