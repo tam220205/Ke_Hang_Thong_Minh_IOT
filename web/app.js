@@ -14,18 +14,33 @@ const MQTT_CONFIG = {
 };
 
 // 2. 10 SHELVES GROCERY STATE
-let shelfState = {
-  K01: { id: 'K01', name: 'Coca-Cola 330ml', weight: 990, unit: 330, qty: 3, min: 3, low_stock: false, category: 'Đồ uống' },
-  K02: { id: 'K02', name: 'Mì Hảo Hảo', weight: 375, unit: 75, qty: 5, min: 5, low_stock: false, category: 'Ăn liền' },
-  K03: { id: 'K03', name: 'Bánh Oishi Snack', weight: 200, unit: 50, qty: 4, min: 4, low_stock: false, category: 'Bánh kẹo' },
-  K04: { id: 'K04', name: 'Sữa Vinamilk 180ml', weight: 760, unit: 190, qty: 4, min: 4, low_stock: false, category: 'Sữa tươi' },
-  K05: { id: 'K05', name: 'Bột giặt OMO 800g', weight: 2400, unit: 800, qty: 3, min: 2, low_stock: false, category: 'Hóa phẩm' },
-  K06: { id: 'K06', name: 'Dầu ăn Simply 1L', weight: 3680, unit: 920, qty: 4, min: 3, low_stock: false, category: 'Gia vị' },
-  K07: { id: 'K07', name: 'Nước mắm Nam Ngư', weight: 2200, unit: 550, qty: 4, min: 3, low_stock: false, category: 'Gia vị' },
-  K08: { id: 'K08', name: 'Bánh Chocopie Hộp', weight: 594, unit: 198, qty: 3, min: 2, low_stock: false, category: 'Bánh kẹo' },
-  K09: { id: 'K09', name: 'Trứng gà Ba Huân 10q', weight: 1800, unit: 600, qty: 3, min: 2, low_stock: false, category: 'Thực phẩm' },
-  K10: { id: 'K10', name: 'Tương ớt Chinsu 250g', weight: 1120, unit: 280, qty: 4, min: 3, low_stock: false, category: 'Gia vị' }
-};
+// Chỉ có cấu hình kệ (tên, đơn vị, ngưỡng). Số đo để trống (hasData=false) cho tới khi
+// nhận telemetry thật hoặc bật giả lập: giao diện hiện "CHỜ CẢM BIẾN", không đoán ĐỦ/THIẾU.
+const SHELF_CONFIG = [
+  ['K01', 'Coca-Cola 330ml', 330, 3, 'Đồ uống'],
+  ['K02', 'Mì Hảo Hảo', 75, 5, 'Ăn liền'],
+  ['K03', 'Bánh Oishi Snack', 50, 4, 'Bánh kẹo'],
+  ['K04', 'Sữa Vinamilk 180ml', 190, 4, 'Sữa tươi'],
+  ['K05', 'Bột giặt OMO 800g', 800, 2, 'Hóa phẩm'],
+  ['K06', 'Dầu ăn Simply 1L', 920, 3, 'Gia vị'],
+  ['K07', 'Nước mắm Nam Ngư', 550, 3, 'Gia vị'],
+  ['K08', 'Bánh Chocopie Hộp', 198, 2, 'Bánh kẹo'],
+  ['K09', 'Trứng gà Ba Huân 10q', 600, 2, 'Thực phẩm'],
+  ['K10', 'Tương ớt Chinsu 250g', 280, 3, 'Gia vị']
+];
+
+function makeWaitingShelf(id, name, unit, min, category) {
+  return { id, name, unit, min, category, weight: 0, qty: 0, low_stock: false, hasData: false };
+}
+
+let shelfState = Object.fromEntries(SHELF_CONFIG.map(c => [c[0], makeWaitingShelf(...c)]));
+
+// Đưa mọi kệ về trạng thái chờ cảm biến (giữ tên/đơn vị/ngưỡng đã biết).
+function resetShelvesToWaiting() {
+  for (const s of Object.values(shelfState)) {
+    shelfState[s.id] = makeWaitingShelf(s.id, s.name, s.unit, s.min, s.category);
+  }
+}
 
 let mqttClient = null;
 let isDemoMode = false;
@@ -121,14 +136,33 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }, 2000);
 
-  // Initial render with default values
-  updateUIWithTelemetry({
-    device: 'SmartGrocery_Hub10',
-    uptime: 0,
-    shelves: Object.values(shelfState),
-    total_alerts: 0
-  }, false);
+  // Chưa có số đo: KPI và phân tích hiện trạng thái chờ, không dùng số liệu mẫu.
+  renderWaitingSummary();
 });
+
+function renderWaitingSummary() {
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  set('metric-total-qty', '—');
+  set('metric-total-weight', '—');
+  set('metric-total-alerts', '—');
+  set('metric-uptime', '—');
+  set('metric-device-name', 'Chưa kết nối ESP32');
+  const status = document.getElementById('metric-alert-status');
+  if (status) {
+    status.textContent = 'Chờ dữ liệu cảm biến';
+    status.style.color = '#94a3b8';
+  }
+  const analysisEl = document.getElementById('analysis-text');
+  if (analysisEl) {
+    analysisEl.innerHTML = '<p><i class="fa-solid fa-hourglass-half"></i> <strong>Chưa có dữ liệu cảm biến.</strong></p>' +
+      '<p>Hệ thống chưa nhận telemetry từ ESP32 nên chưa đánh giá được tình trạng tồn kho.</p>';
+  }
+  const sourceNote = document.getElementById('telemetry-source-note');
+  if (sourceNote) {
+    sourceNote.textContent = 'Đang chờ telemetry từ ESP32 — chưa có số đo cảm biến.';
+    sourceNote.style.color = '#f59e0b';
+  }
+}
 
 // ==============================================================================
 // 4. MQTT CLIENT CONNECTION & HANDLERS
@@ -238,6 +272,13 @@ async function publishCommand(cmdObj) {
 // ==============================================================================
 // 5. RENDER DYNAMIC 10 SHELVES CARDS
 // ==============================================================================
+function stockPill(shelf) {
+  if (!shelf.hasData) return { cls: 'stock-pill waiting', text: 'CHỜ CẢM BIẾN' };
+  return shelf.low_stock
+    ? { cls: 'stock-pill low-stock', text: 'THIẾU HÀNG!' }
+    : { cls: 'stock-pill in-stock', text: 'ĐỦ HÀNG' };
+}
+
 function renderShelfCards() {
   const container = document.getElementById('shelves-container');
   if (!container) return;
@@ -261,7 +302,9 @@ function renderShelfCards() {
 
     // Calculate capacity percent
     const maxCap = Math.max(shelf.min * 2, 8);
-    const percent = Math.min(Math.round((shelf.qty / maxCap) * 100), 100);
+    const percent = shelf.hasData ? Math.min(Math.round((shelf.qty / maxCap) * 100), 100) : 0;
+    const pill = stockPill(shelf);
+    const show = v => (shelf.hasData ? v : '—');
 
     card.innerHTML = `
       <div class="shelf-header">
@@ -270,19 +313,17 @@ function renderShelfCards() {
           <span class="shelf-cat-badge">${escapeHtml(shelf.category || 'Tạp hóa')}</span>
           <h3 class="shelf-name" id="name-${shelf.id}">${escapeHtml(shelf.name)}</h3>
         </div>
-        <span class="stock-pill ${shelf.low_stock ? 'low-stock' : 'in-stock'}" id="pill-${shelf.id}">
-          ${shelf.low_stock ? 'THIẾU HÀNG!' : 'ĐỦ HÀNG'}
-        </span>
+        <span class="${pill.cls}" id="pill-${shelf.id}">${pill.text}</span>
       </div>
 
       <div class="shelf-stats">
         <div class="stat-box">
           <span class="stat-label">Khối lượng</span>
-          <span class="stat-value" id="weight-${shelf.id}">${shelf.weight} <small>g</small></span>
+          <span class="stat-value" id="weight-${shelf.id}">${show(shelf.weight)} <small>g</small></span>
         </div>
         <div class="stat-box">
           <span class="stat-label">Số lượng</span>
-          <span class="stat-value" id="qty-${shelf.id}">${shelf.qty} <small>món</small></span>
+          <span class="stat-value" id="qty-${shelf.id}">${show(shelf.qty)} <small>món</small></span>
         </div>
         <div class="stat-box">
           <span class="stat-label">Ngưỡng báo</span>
@@ -293,7 +334,7 @@ function renderShelfCards() {
       <div class="progress-wrap">
         <div class="progress-info">
           <span>Mức lấp đầy kệ</span>
-          <span id="percent-${shelf.id}">${percent}%</span>
+          <span id="percent-${shelf.id}">${shelf.hasData ? percent + '%' : '—'}</span>
         </div>
         <div class="progress-bar-bg">
           <div class="progress-bar-fill ${shelf.low_stock ? 'fill-alert' : ''}" id="fill-${shelf.id}" style="width: ${percent}%;"></div>
@@ -363,8 +404,9 @@ function updateUIWithTelemetry(data, saveToHistory = true) {
     if (!VALID_SHELF_ID.test(id)) return;
     const existing = shelfState[id] || {};
 
-    const qty = rawShelf.qty !== undefined ? Number(rawShelf.qty) : (existing.qty || 0);
-    const weight = rawShelf.weight !== undefined ? Number(rawShelf.weight) : (existing.weight || 0);
+    const hasData = rawShelf.sensor_ready === undefined ? true : Boolean(rawShelf.sensor_ready);
+    const qty = hasData ? (rawShelf.qty !== undefined ? Number(rawShelf.qty) : (existing.qty || 0)) : 0;
+    const weight = hasData ? (rawShelf.weight !== undefined ? Number(rawShelf.weight) : (existing.weight || 0)) : 0;
     const unit = rawShelf.unit ? Number(rawShelf.unit) : (existing.unit || 1);
     const min = rawShelf.min !== undefined ? Number(rawShelf.min) : (existing.min || 0);
     const low_stock = rawShelf.low_stock !== undefined ? Boolean(rawShelf.low_stock) : (qty <= min);
@@ -379,12 +421,15 @@ function updateUIWithTelemetry(data, saveToHistory = true) {
       qty: qty,
       min: min,
       low_stock: low_stock,
-      category: category
+      category: category,
+      hasData: hasData
     };
 
-    totalQty += qty;
-    totalWeight += weight;
-    if (low_stock) alertShelves++;
+    if (hasData) {
+      totalQty += qty;
+      totalWeight += weight;
+      if (low_stock) alertShelves++;
+    }
 
     // Update Card DOM Elements if card exists
     const cardEl = document.getElementById(`shelf-card-${id}`);
@@ -398,36 +443,32 @@ function updateUIWithTelemetry(data, saveToHistory = true) {
     const fillEl = document.getElementById(`fill-${id}`);
 
     if (nameEl) nameEl.textContent = name;
-    if (weightEl) weightEl.innerHTML = `${weight} <small>g</small>`;
-    if (qtyEl) qtyEl.innerHTML = `${qty} <small>món</small>`;
+    if (weightEl) weightEl.innerHTML = hasData ? `${weight} <small>g</small>` : '—';
+    if (qtyEl) qtyEl.innerHTML = hasData ? `${qty} <small>món</small>` : '—';
     if (minEl) minEl.innerHTML = `${min} <small>món</small>`;
     if (unitEl) unitEl.textContent = unit;
 
     if (pillEl) {
-      if (low_stock) {
-        pillEl.className = 'stock-pill low-stock';
-        pillEl.textContent = 'THIẾU HÀNG!';
-      } else {
-        pillEl.className = 'stock-pill in-stock';
-        pillEl.textContent = 'ĐỦ HÀNG';
-      }
+      const pill = stockPill(shelfState[id]);
+      pillEl.className = pill.cls;
+      pillEl.textContent = pill.text;
     }
 
     if (cardEl) {
-      if (low_stock) cardEl.classList.add('low-stock-alert');
+      if (hasData && low_stock) cardEl.classList.add('low-stock-alert');
       else cardEl.classList.remove('low-stock-alert');
     }
 
     const maxCap = Math.max(min * 2, 8);
     const percent = Math.min(Math.round((qty / maxCap) * 100), 100);
-    if (percentEl) percentEl.textContent = `${percent}%`;
+    if (percentEl) percentEl.textContent = hasData ? `${percent}%` : '—';
     if (fillEl) {
-      fillEl.style.width = `${percent}%`;
+      fillEl.style.width = hasData ? `${percent}%` : '0%';
       if (low_stock) fillEl.classList.add('fill-alert');
       else fillEl.classList.remove('fill-alert');
     }
 
-    if (saveToHistory) {
+    if (saveToHistory && hasData) {
       addHistoryRecord(shelfState[id]);
     }
   });
@@ -504,7 +545,7 @@ function initChart() {
 
   const datasets = shelves.map((s, idx) => ({
     label: `${s.id}: ${s.name}`,
-    data: Array(8).fill(currentChartMode === 'weight' ? s.weight : s.qty),
+    data: Array(8).fill(s.hasData ? (currentChartMode === 'weight' ? s.weight : s.qty) : null),
     borderColor: CHART_COLORS[idx % CHART_COLORS.length],
     backgroundColor: 'transparent',
     borderWidth: 2,
@@ -568,7 +609,7 @@ function updateChartData(shelves) {
 
   shelves.forEach((shelf, idx) => {
     if (realtimeChart.data.datasets[idx]) {
-      const val = currentChartMode === 'weight' ? Number(shelf.weight) : Number(shelf.qty);
+      const val = !shelf.hasData ? null : (currentChartMode === 'weight' ? Number(shelf.weight) : Number(shelf.qty));
       realtimeChart.data.datasets[idx].data.push(val);
       realtimeChart.data.datasets[idx].label = `${shelf.id}: ${shelf.name}`;
 
@@ -701,7 +742,8 @@ function toggleDemoMode() {
     demoInterval = setInterval(() => {
       const dummyUptime = Math.floor(performance.now() / 1000);
       const simulatedShelves = Object.values(shelfState).map(s => {
-        let qty = s.qty;
+        // Kệ chưa có số đo thì giả lập bắt đầu từ ngưỡng + 2.
+        let qty = s.hasData ? s.qty : s.min + 2;
         // 35% chance to simulate purchase or restock
         if (Math.random() < 0.35) {
           const delta = Math.random() > 0.4 ? -1 : 1;
@@ -732,6 +774,10 @@ function toggleDemoMode() {
     if (btn) btn.classList.remove('active-demo');
     if (btnText) btnText.textContent = 'Bật Giả lập (Demo)';
     clearInterval(demoInterval);
+    // Bỏ số liệu giả lập: quay về trạng thái chờ cảm biến cho tới khi ESP32 gửi telemetry.
+    resetShelvesToWaiting();
+    renderShelfCards();
+    renderWaitingSummary();
     const sourceNote = document.getElementById('telemetry-source-note');
     if (sourceNote) {
       sourceNote.textContent = 'Đã dừng mô phỏng trình duyệt; đang chờ telemetry mới từ ESP32.';

@@ -18,6 +18,8 @@ let securitySettings = loadSecuritySettings();
 let hmacCryptoKey = null;
 let rejectedTelemetryCount = 0;
 let lastRejectToastAt = 0;
+let lastTelemetryTs = 0;
+let lastTelemetrySig = '';
 
 function loadSecuritySettings() {
   try {
@@ -95,11 +97,19 @@ async function verifyTelemetry(raw) {
   const expected = await hmacHex(body);
   if (!timingSafeEqualHex(expected, match[1])) return { ok: false, reason: 'chữ ký sai' };
 
-  const data = JSON.parse(body);
-  const ageSec = Math.abs(Date.now() / 1000 - Number(data.ts || 0));
-  if (!data.ts || ageSec > TELEMETRY_MAX_AGE_SEC) {
+  let data;
+  try { data = JSON.parse(body); } catch (e) { return { ok: false, reason: 'JSON hỏng' }; }
+  const ts = Number(data.ts || 0);
+  const ageSec = Math.abs(Date.now() / 1000 - ts);
+  if (!ts || ageSec > TELEMETRY_MAX_AGE_SEC) {
     return { ok: false, reason: 'bản tin cũ hoặc bị phát lại (ts không hợp lệ)' };
   }
+  // Chống phát lại: ts (giây) không được lùi; cùng ts thì không nhận lại đúng bản tin đã nhận.
+  if (ts < lastTelemetryTs || (ts === lastTelemetryTs && match[1] === lastTelemetrySig)) {
+    return { ok: false, reason: 'bản tin bị phát lại (ts lùi hoặc trùng)' };
+  }
+  lastTelemetryTs = ts;
+  lastTelemetrySig = match[1];
   return { ok: true, data };
 }
 

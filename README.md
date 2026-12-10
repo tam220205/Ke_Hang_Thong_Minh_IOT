@@ -48,7 +48,7 @@ Toàn bộ hệ thống sử dụng kiến trúc **Bus Daisy-Chain song song**, 
   * `GPIO 22` (SCL) nối song song 10 chân SCL của 10 màn hình.
   * Wokwi cấu hình địa chỉ riêng `0x30` $\rightarrow$ `0x39`. Phần cứng thật cần 2 bộ TCA9548A (mỗi bộ 8 kênh: `0x70` cho K01–K08, `0x71` cho K09–K10; mỗi OLED SSD1306 thường ở `0x3C`); đặt `OLED_USE_TCA9548A 1` trong `include/secrets.h`.
 * **Clock SCK chung (10 module HX711):**
-  * `GPIO 18` nối song song chân SCK của cả 10 module. Firmware chỉ chốt mẫu khi tất cả DT báo sẵn sàng; nếu có cảm biến chưa sẵn sàng, bỏ qua chu kỳ đó.
+  * `GPIO 18` nối song song chân SCK của cả 10 module. Firmware chờ tối đa 1200 ms; kệ có DT LOW được cập nhật độc lập để một cảm biến lỗi không chặn cả nhóm. Serial Monitor liệt kê GPIO chưa sẵn sàng.
 * **10 Chân Dữ liệu DT riêng biệt:**
   * K01..K05 (Cột Trái): `GPIO 19`, `GPIO 5`, `GPIO 23`, `GPIO 17`, `GPIO 16`.
   * K06..K10 (Cột Phải): `GPIO 32`, `GPIO 36 (VP)`, `GPIO 34`, `GPIO 35`, `GPIO 39 (VN)`.

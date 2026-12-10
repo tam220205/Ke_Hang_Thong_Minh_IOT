@@ -347,7 +347,7 @@
         "id": "group_receive",
         "type": "group",
         "z": "tab_smart_shelf",
-        "name": "📡 TẦNG 1: THU NHẬN DỮ LIỆU MQTT",
+        "name": "📡 KHỐI 1: THU NHẬN DỮ LIỆU MQTT",
         "style": {
             "label": true,
             "stroke": "#3d85c6",
@@ -405,7 +405,7 @@
         "type": "function",
         "z": "tab_smart_shelf",
         "name": "🔐 Xác minh chữ ký telemetry",
-        "func": "// OWASP I2: chỉ nhận telemetry có chữ ký HMAC-SHA256 đúng và còn mới.\n// Bản tin = JSON gốc S bỏ '}' cuối + ,\"sig\":\"<hex HMAC(S)>\"} (giống firmware và web).\nconst key = env.get('SHELF_HMAC_KEY') || '';\nif (key.length < 16) {\n    node.status({ fill: 'red', shape: 'ring', text: 'Chưa cấu hình SHELF_HMAC_KEY' });\n    node.warn('Bỏ telemetry: chưa cấu hình SHELF_HMAC_KEY (>= 16 ký tự)');\n    return null;\n}\n\nfunction reject(reason) {\n    const n = (context.get('rejected') || 0) + 1;\n    context.set('rejected', n);\n    node.status({ fill: 'red', shape: 'dot', text: 'Đã loại ' + n + ': ' + reason });\n    node.warn('Loại telemetry: ' + reason);\n    return null;\n}\n\nconst raw = Buffer.isBuffer(msg.payload) ? msg.payload.toString('utf8') : String(msg.payload);\nconst m = /,\"sig\":\"([0-9a-f]{64})\"\\}$/.exec(raw);\nif (!m) return reject('thiếu chữ ký');\n\nconst body = raw.slice(0, m.index) + '}';\nconst expected = crypto.createHmac('sha256', key).update(body, 'utf8').digest();\nconst got = Buffer.from(m[1], 'hex');\nif (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) return reject('chữ ký sai');\n\nlet data;\ntry { data = JSON.parse(body); } catch (e) { return reject('JSON hỏng'); }\n\n// Chống phát lại: ts (giây Unix do ESP32 lấy từ NTP) phải mới và không lùi.\nconst ts = Number(data.ts || 0);\nif (!ts || Math.abs(Date.now() / 1000 - ts) > 300) return reject('bản tin cũ hoặc ts sai');\nif (ts < (context.get('lastTs') || 0)) return reject('ts lùi (phát lại)');\ncontext.set('lastTs', ts);\n\nmsg.payload = data;\nmsg.verified = true;\nnode.status({ fill: 'green', shape: 'dot', text: 'Hợp lệ ' + new Date().toLocaleTimeString('vi-VN') });\nreturn msg;\n",
+        "func": "// OWASP I2: chỉ nhận telemetry có chữ ký HMAC-SHA256 đúng và còn mới.\n// Bản tin = JSON gốc S bỏ '}' cuối + ,\"sig\":\"<hex HMAC(S)>\"} (giống firmware và web).\nconst key = env.get('SHELF_HMAC_KEY') || '';\nif (key.length < 16) {\n    node.status({ fill: 'red', shape: 'ring', text: 'Chưa cấu hình SHELF_HMAC_KEY' });\n    node.warn('Bỏ telemetry: chưa cấu hình SHELF_HMAC_KEY (>= 16 ký tự)');\n    return null;\n}\n\nfunction reject(reason) {\n    const n = (context.get('rejected') || 0) + 1;\n    context.set('rejected', n);\n    node.status({ fill: 'red', shape: 'dot', text: 'Đã loại ' + n + ': ' + reason });\n    node.warn('Loại telemetry: ' + reason);\n    return null;\n}\n\nconst raw = Buffer.isBuffer(msg.payload) ? msg.payload.toString('utf8') : String(msg.payload);\nconst m = /,\"sig\":\"([0-9a-f]{64})\"\\}$/.exec(raw);\nif (!m) return reject('thiếu chữ ký');\n\nconst body = raw.slice(0, m.index) + '}';\nconst expected = crypto.createHmac('sha256', key).update(body, 'utf8').digest();\nconst got = Buffer.from(m[1], 'hex');\nif (got.length !== expected.length || !crypto.timingSafeEqual(got, expected)) return reject('chữ ký sai');\n\nlet data;\ntry { data = JSON.parse(body); } catch (e) { return reject('JSON hỏng'); }\n\n// Chống phát lại: ts (giây Unix do ESP32 lấy từ NTP) phải mới và không lùi.\nconst ts = Number(data.ts || 0);\nif (!ts || Math.abs(Date.now() / 1000 - ts) > 300) return reject('bản tin cũ hoặc ts sai');\n// Cùng ts (giây) là hợp lệ nếu là bản tin khác; nhận lại đúng bản tin cũ là phát lại.\nconst lastTs = context.get('lastTs') || 0;\nif (ts < lastTs) return reject('ts lùi (phát lại)');\nif (ts === lastTs && m[1] === context.get('lastSig')) return reject('bản tin trùng (phát lại)');\ncontext.set('lastTs', ts);\ncontext.set('lastSig', m[1]);\n\nmsg.payload = data;\nmsg.verified = true;\nnode.status({ fill: 'green', shape: 'dot', text: 'Hợp lệ ' + new Date().toLocaleTimeString('vi-VN') });\nreturn msg;\n",
         "outputs": 1,
         "timeout": 0,
         "noerr": 0,
@@ -448,7 +448,7 @@
         "id": "group_process",
         "type": "group",
         "z": "tab_smart_shelf",
-        "name": "⚙️ TẦNG 2: XỬ LÝ & PHÂN TÍCH DỮ LIỆU",
+        "name": "⚙️ KHỐI 2: XỬ LÝ & PHÂN TÍCH DỮ LIỆU",
         "style": {
             "label": true,
             "stroke": "#6aa84f",
@@ -711,7 +711,7 @@
         "id": "group_dashboard",
         "type": "group",
         "z": "tab_smart_shelf",
-        "name": "📊 TẦNG 3: DASHBOARD UI (Gauge / Chart / Text)",
+        "name": "📊 KHỐI 3: DASHBOARD UI (Gauge / Chart / Text)",
         "style": {
             "label": true,
             "stroke": "#e69138",
@@ -1067,7 +1067,7 @@
         "id": "group_telegram",
         "type": "group",
         "z": "tab_smart_shelf",
-        "name": "🔔 TẦNG 4: CẢNH BÁO TELEGRAM (Đa người nhận)",
+        "name": "🔔 KHỐI 4: CẢNH BÁO TELEGRAM (Đa người nhận)",
         "style": {
             "label": true,
             "stroke": "#cc0000",
@@ -1235,7 +1235,7 @@
         "id": "group_control",
         "type": "group",
         "z": "tab_smart_shelf",
-        "name": "🎛️ TẦNG 5: ĐIỀU KHIỂN DOWNLINK (Tare / Set / Status)",
+        "name": "🎛️ KHỐI 5: ĐIỀU KHIỂN DOWNLINK (Tare / Set / Status)",
         "style": {
             "label": true,
             "stroke": "#9900ff",

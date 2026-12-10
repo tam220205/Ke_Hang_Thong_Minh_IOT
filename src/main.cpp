@@ -163,23 +163,38 @@ size_t appendSignature(char* buf, size_t n, size_t bufSize) {
 }
 
 bool clockSynced() { return time(nullptr) > TIME_VALID_AFTER; }
+unsigned long lastNtpConfigAttempt = 0;
+bool ntpSyncReported = false;
 
-// Nhớ 16 nonce gần nhất để từ chối lệnh bị phát lại trong cửa sổ thời gian.
-const int NONCE_CACHE = 16;
-char recentNonces[NONCE_CACHE][33];
-int nonceHead = 0;
-
-bool nonceSeen(const char* nonce) {
-  for (int i = 0; i < NONCE_CACHE; i++) {
-    if (strcmp(recentNonces[i], nonce) == 0) return true;
-  }
-  return false;
+void startNtpSync() {
+  configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
+  lastNtpConfigAttempt = millis();
 }
 
-void rememberNonce(const char* nonce) {
-  strncpy(recentNonces[nonceHead], nonce, 32);
-  recentNonces[nonceHead][32] = '\0';
-  nonceHead = (nonceHead + 1) % NONCE_CACHE;
+// Chống phát lại lệnh: mỗi nonce được giữ tới khi hết cửa sổ thời gian của lệnh đó,
+// không bị đẩy ra sớm. Nếu bộ nhớ đầy nonce còn hạn thì từ chối lệnh mới (giới hạn tốc độ),
+// nên lệnh đã dùng không bao giờ được nhận lại trong cửa sổ hợp lệ.
+const int NONCE_CACHE = 32;
+struct SeenNonce { char nonce[33]; long long tsSec; };
+SeenNonce recentNonces[NONCE_CACHE];
+// Giờ Unix lúc ESP32 khởi động; lệnh ký trước thời điểm này (trước khi khởi động lại) bị loại.
+long long bootEpochSec = 0;
+
+enum NonceResult { NONCE_OK, NONCE_REPLAY, NONCE_FULL };
+
+NonceResult acceptNonce(const char* nonce, long long tsSec, long long nowSec) {
+  int freeSlot = -1;
+  for (int i = 0; i < NONCE_CACHE; i++) {
+    const bool expired = recentNonces[i].nonce[0] == '\0' ||
+                         recentNonces[i].tsSec < nowSec - CMD_MAX_SKEW_SEC;
+    if (!expired && strcmp(recentNonces[i].nonce, nonce) == 0) return NONCE_REPLAY;
+    if (expired && freeSlot < 0) freeSlot = i;
+  }
+  if (freeSlot < 0) return NONCE_FULL;
+  strncpy(recentNonces[freeSlot].nonce, nonce, 32);
+  recentNonces[freeSlot].nonce[32] = '\0';
+  recentNonces[freeSlot].tsSec = tsSec;
+  return NONCE_OK;
 }
 
 // ==========================================
@@ -228,23 +243,26 @@ struct Shelf {
   float current_weight;    // gram
   int current_qty;         // số lượng hiện tại
   bool is_low_stock;       // cờ thiếu hàng
+  bool has_reading;        // đã từng nhận được mẫu hợp lệ từ HX711
 };
 
 // Chân Clock SCK chung cho toàn bộ 10 module HX711 trên sơ đồ Wokwi
 const int HX711_COMMON_SCK = 18;
+// Ngăn tác vụ Wi-Fi kéo dài xung SCK lúc đang shift dữ liệu (HX711 tắt nếu SCK HIGH > 60 us).
+portMUX_TYPE hx711ReadMux = portMUX_INITIALIZER_UNLOCKED;
 
 // Danh sách 10 Kệ hàng khớp 100% với sơ đồ diagram.json
 Shelf shelves[10] = {
-  {"K01", "Coca-Cola 330ml", 330.0, 3, 19, HX711_COMMON_SCK, 2,  0, 0.0, 0, false},
-  {"K02", "Mi Hao Hao",      75.0, 5,  5, HX711_COMMON_SCK, 4,  0, 0.0, 0, false},
-  {"K03", "Banh Oishi",      50.0, 4, 23, HX711_COMMON_SCK, 27, 0, 0.0, 0, false},
-  {"K04", "Sua Vinamilk",   190.0, 4, 17, HX711_COMMON_SCK, 14, 0, 0.0, 0, false},
-  {"K05", "Bot giat OMO",   800.0, 2, 16, HX711_COMMON_SCK, 12, 0, 0.0, 0, false},
-  {"K06", "Dau an Simply",  920.0, 3, 32, HX711_COMMON_SCK, 13, 0, 0.0, 0, false},
-  {"K07", "Mam Nam Ngu",    550.0, 3, 36, HX711_COMMON_SCK, 15, 0, 0.0, 0, false},
-  {"K08", "Banh Chocopie",  198.0, 2, 34, HX711_COMMON_SCK, 25, 0, 0.0, 0, false},
-  {"K09", "Trung Ba Huan",  600.0, 2, 35, HX711_COMMON_SCK, 26, 0, 0.0, 0, false},
-  {"K10", "Tuong ot Chinsu", 280.0, 3, 39, HX711_COMMON_SCK, 33, 0, 0.0, 0, false}
+  {"K01", "Coca-Cola 330ml", 330.0, 3, 19, HX711_COMMON_SCK, 2,  0, 0.0, 0, false, false},
+  {"K02", "Mi Hao Hao",      75.0, 5,  5, HX711_COMMON_SCK, 4,  0, 0.0, 0, false, false},
+  {"K03", "Banh Oishi",      50.0, 4, 23, HX711_COMMON_SCK, 27, 0, 0.0, 0, false, false},
+  {"K04", "Sua Vinamilk",   190.0, 4, 17, HX711_COMMON_SCK, 14, 0, 0.0, 0, false, false},
+  {"K05", "Bot giat OMO",   800.0, 2, 16, HX711_COMMON_SCK, 12, 0, 0.0, 0, false, false},
+  {"K06", "Dau an Simply",  920.0, 3, 32, HX711_COMMON_SCK, 13, 0, 0.0, 0, false, false},
+  {"K07", "Mam Nam Ngu",    550.0, 3, 36, HX711_COMMON_SCK, 15, 0, 0.0, 0, false, false},
+  {"K08", "Banh Chocopie",  198.0, 2, 34, HX711_COMMON_SCK, 25, 0, 0.0, 0, false, false},
+  {"K09", "Trung Ba Huan",  600.0, 2, 35, HX711_COMMON_SCK, 26, 0, 0.0, 0, false, false},
+  {"K10", "Tuong ot Chinsu", 280.0, 3, 39, HX711_COMMON_SCK, 33, 0, 0.0, 0, false, false}
 };
 
 unsigned long lastTelemetryTime = 0;
@@ -296,29 +314,40 @@ void saveShelfConfig(int index) {
 // ==========================================
 // 6. ĐỌC ĐỒNG THỜI 10 CẢM BIẾN HX711 (SIÊU TỐC ~50us)
 // ==========================================
+// true sau khi ít nhất một HX711 trả mẫu hợp lệ.
+bool sensorsReady = false;
+
 bool readAllScales() {
-  // Clock được dùng chung, vì vậy chỉ đọc khi tất cả HX711 đã báo dữ liệu sẵn sàng.
+  // Chờ tối đa 1200 ms để HX711 lệch pha có thời gian hoàn tất chuyển đổi.
+  // Một DT kẹt HIGH không được chặn các HX711 còn lại.
   unsigned long start = millis();
   bool allReady = false;
-  while (millis() - start < 35) {
+  while (millis() - start < 1200) {
     allReady = true;
     for (int i = 0; i < 10; i++) {
-      if (digitalRead(shelves[i].dout_pin) == HIGH) {
-        allReady = false;
-        break;
-      }
+      if (digitalRead(shelves[i].dout_pin) == HIGH) allReady = false;
     }
     if (allReady) break;
-    delayMicroseconds(100);
+    delay(1);
   }
-  if (!allReady) {
-    Serial.println("[HX711] Bo qua mau: co cam bien chua san sang");
+  bool ready[10] = {false};
+  int readyCount = 0;
+  for (int i = 0; i < 10; i++) {
+    ready[i] = digitalRead(shelves[i].dout_pin) == LOW;
+    if (ready[i]) readyCount++;
+  }
+  if (readyCount == 0) {
+    Serial.print("[HX711] Khong co DT san sang sau 1200 ms; GPIO dang HIGH:");
+    for (int i = 0; i < 10; i++) if (!ready[i]) Serial.printf(" %s(GPIO%d)", shelves[i].id, shelves[i].dout_pin);
+    Serial.println();
     return false;
   }
 
   long raw[10] = {0};
 
   // Phát 24 xung nhịp chung trên GPIO 18 và đồng thời đọc 10 chân DT
+  // Giữ burst nguyên tử để Wi-Fi/FreeRTOS không kéo dài SCK HIGH.
+  portENTER_CRITICAL(&hx711ReadMux);
   for (int b = 0; b < 24; b++) {
     digitalWrite(HX711_COMMON_SCK, HIGH);
     delayMicroseconds(1);
@@ -334,9 +363,11 @@ bool readAllScales() {
   delayMicroseconds(1);
   digitalWrite(HX711_COMMON_SCK, LOW);
   delayMicroseconds(1);
+  portEXIT_CRITICAL(&hx711ReadMux);
 
   // Xử lý bù hai 24-bit có dấu và chuyển đổi thành khối lượng gram
   for (int i = 0; i < 10; i++) {
+    if (!ready[i]) continue;
     if (raw[i] & 0x800000) {
       raw[i] |= 0xFF000000;
     }
@@ -346,6 +377,7 @@ bool readAllScales() {
     float weight = ((float)netVal / 420.0) * 1000.0;
     if (weight < 0) weight = 0;
     shelves[i].current_weight = weight;
+    shelves[i].has_reading = true;
 
     if (shelves[i].unit_weight > 0) {
       shelves[i].current_qty = round(shelves[i].current_weight / shelves[i].unit_weight);
@@ -357,6 +389,13 @@ bool readAllScales() {
     shelves[i].is_low_stock = (shelves[i].current_qty <= shelves[i].min_qty);
     digitalWrite(shelves[i].led_pin, shelves[i].is_low_stock ? HIGH : LOW);
   }
+  if (!sensorsReady) Serial.printf("[HX711] Bat dau doc duoc %d/10 cam bien\n", readyCount);
+  if (readyCount < 10) {
+    Serial.printf("[HX711] Chu ky nay doc %d/10; bo qua:", readyCount);
+    for (int i = 0; i < 10; i++) if (!ready[i]) Serial.printf(" %s(GPIO%d)", shelves[i].id, shelves[i].dout_pin);
+    Serial.println();
+  }
+  sensorsReady = true;
   return true;
 }
 
@@ -394,6 +433,15 @@ void updateDisplays() {
     oleds[i]->setTextSize(1);
     oleds[i]->setCursor(2, 2);
     oleds[i]->printf("[%s] %s", shelves[i].id, shelves[i].name.c_str());
+
+    if (!shelves[i].has_reading) {
+      oleds[i]->setTextColor(WHITE);
+      oleds[i]->setTextSize(1);
+      oleds[i]->setCursor(20, 28);
+      oleds[i]->print("CHO CAM BIEN");
+      oleds[i]->display();
+      continue;
+    }
 
     // Dòng 2: Số lượng tồn kho lớn trực quan
     oleds[i]->setTextColor(WHITE);
@@ -451,13 +499,14 @@ void publishTelemetry() {
     JsonObject obj = array.add<JsonObject>();
     obj["id"]        = shelves[i].id;
     obj["name"]      = shelves[i].name;
+    obj["sensor_ready"] = shelves[i].has_reading;
     obj["weight"]    = (int)shelves[i].current_weight;
     obj["unit"]      = (int)shelves[i].unit_weight;
     obj["qty"]       = shelves[i].current_qty;
     obj["min"]       = shelves[i].min_qty;
     obj["low_stock"] = shelves[i].is_low_stock;
 
-    if (shelves[i].is_low_stock) totalAlert++;
+    if (shelves[i].has_reading && shelves[i].is_low_stock) totalAlert++;
   }
   doc["total_alerts"] = totalAlert;
 
@@ -512,9 +561,16 @@ void handleTelegramIncoming(int numNewMessages) {
       welcome += "👉 /tare K01 (đến K10) : Hiệu chuẩn 0g cho kệ\n";
       bot.sendMessage(senderChatId, welcome, "Markdown");
     }
+    else if (text == "/status" && !sensorsReady) {
+      bot.sendMessage(senderChatId, "⏳ Chưa có HX711 nào trả mẫu hợp lệ.");
+    }
     else if (text == "/status") {
       String statusMsg = "📊 *TÌNH TRẠNG 10 KỆ HÀNG TẠP HÓA:*\n\n";
       for (int s = 0; s < 10; s++) {
+        if (!shelves[s].has_reading) {
+          statusMsg += "⏳ *[" + String(shelves[s].id) + "] " + shelves[s].name + "*: Chờ cảm biến\n";
+          continue;
+        }
         statusMsg += (shelves[s].is_low_stock ? "🔴" : "🟢");
         statusMsg += " *[" + String(shelves[s].id) + "] " + shelves[s].name + "*: ";
         statusMsg += String(shelves[s].current_qty) + " món (" + String((int)shelves[s].current_weight) + "g)";
@@ -525,6 +581,9 @@ void handleTelegramIncoming(int numNewMessages) {
         }
       }
       bot.sendMessage(senderChatId, statusMsg, "Markdown");
+    }
+    else if (text.startsWith("/tare ") && !sensorsReady) {
+      bot.sendMessage(senderChatId, "⏳ Chưa tare được: ESP32 chưa đọc được cảm biến.");
     }
     else if (text.startsWith("/tare ")) {
       String targetId = text.substring(6);
@@ -543,6 +602,10 @@ void handleTelegramIncoming(int numNewMessages) {
       }
 
       Shelf& shelf = shelves[shelfIndex];
+      if (!shelf.has_reading) {
+        bot.sendMessage(senderChatId, "⏳ Kệ này chưa có mẫu HX711 hợp lệ nên chưa thể tare.");
+        continue;
+      }
       shelf.tare_offset += (long)((shelf.current_weight / 1000.0) * 420.0);
       saveTareOffset(shelfIndex);
       shelf.current_weight = 0;
@@ -592,11 +655,24 @@ void handleIncomingCommand(const char* payload) {
     Serial.println("[MQTT CMD] Tu choi: lenh het han hoac sai thoi gian");
     return;
   }
-  if (nonceLen < 8 || nonceLen > 32 || nonceSeen(nonce)) {
-    Serial.println("[MQTT CMD] Tu choi: nonce khong hop le hoac da dung (phat lai)");
+  if (bootEpochSec == 0) bootEpochSec = (long long)time(nullptr) - millis() / 1000;
+  if (tsMs / 1000 < bootEpochSec - 1) {
+    Serial.println("[MQTT CMD] Tu choi: lenh duoc ky truoc khi ESP32 khoi dong (phat lai)");
     return;
   }
-  rememberNonce(nonce);
+  if (nonceLen < 8 || nonceLen > 32) {
+    Serial.println("[MQTT CMD] Tu choi: nonce khong hop le");
+    return;
+  }
+  const NonceResult nr = acceptNonce(nonce, tsMs / 1000, (long long)time(nullptr));
+  if (nr == NONCE_REPLAY) {
+    Serial.println("[MQTT CMD] Tu choi: nonce da dung (phat lai)");
+    return;
+  }
+  if (nr == NONCE_FULL) {
+    Serial.println("[MQTT CMD] Tu choi: qua nhieu lenh trong 120 s");
+    return;
+  }
 
   const char* cmd = doc["cmd"] | "";
 
@@ -604,22 +680,25 @@ void handleIncomingCommand(const char* payload) {
     const char* targetId = doc["id"] | "";
     for (int i = 0; i < 10; i++) {
       if (isShelfMatch(targetId, shelves[i].id)) {
-        // Kiểm tra miền giá trị trước khi ghi Flash.
+        // Kiểm tra toàn bộ miền giá trị trước, chỉ áp dụng khi mọi trường đều hợp lệ.
+        String newName = shelves[i].name;
+        float unit = shelves[i].unit_weight;
+        int minQty = shelves[i].min_qty;
         if (!doc["name"].isNull()) {
-          String newName = doc["name"].as<String>();
+          newName = doc["name"].as<String>();
           if (newName.length() == 0 || newName.length() > 32) return;
-          shelves[i].name = newName;
         }
         if (!doc["unit"].isNull()) {
-          float unit = doc["unit"].as<float>();
+          unit = doc["unit"].as<float>();
           if (!(unit >= 1 && unit <= 50000)) return;
-          shelves[i].unit_weight = unit;
         }
         if (!doc["min"].isNull()) {
-          int minQty = doc["min"].as<int>();
+          minQty = doc["min"].as<int>();
           if (minQty < 0 || minQty > 999) return;
-          shelves[i].min_qty = minQty;
         }
+        shelves[i].name = newName;
+        shelves[i].unit_weight = unit;
+        shelves[i].min_qty = minQty;
 
         saveShelfConfig(i);
 
@@ -633,10 +712,17 @@ void handleIncomingCommand(const char* payload) {
       }
     }
   }
+  else if (strcmp(cmd, "tare") == 0 && !sensorsReady) {
+    Serial.println("[MQTT CMD] Bo qua tare: chua doc duoc cam bien");
+  }
   else if (strcmp(cmd, "tare") == 0) {
     const char* targetId = doc["id"] | "";
     for (int i = 0; i < 10; i++) {
       if (isShelfMatch(targetId, shelves[i].id)) {
+        if (!shelves[i].has_reading) {
+          Serial.printf("[MQTT CMD] Bo qua tare %s: chua co mau HX711 hop le\n", shelves[i].id);
+          return;
+        }
         shelves[i].tare_offset += (long)((shelves[i].current_weight / 1000.0) * 420.0);
         saveTareOffset(i);
         shelves[i].current_weight = 0;
@@ -734,10 +820,16 @@ void setup() {
   Serial.println("\nWiFi Connected! IP: " + WiFi.localIP().toString());
 
   // 6. Đồng bộ giờ NTP (cần cho kiểm tra chứng chỉ TLS và chống phát lại lệnh)
-  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  startNtpSync();
   unsigned long ntpStart = millis();
   while (!clockSynced() && millis() - ntpStart < 10000) delay(200);
-  Serial.println(clockSynced() ? "[NTP] Da dong bo gio" : "[NTP] Chua dong bo; lenh MQTT se bi tu choi den khi co gio");
+  if (clockSynced()) {
+    Serial.println("[NTP] Da dong bo gio");
+    ntpSyncReported = true;
+    bootEpochSec = (long long)time(nullptr) - millis() / 1000;
+  } else {
+    Serial.println("[NTP] Chua dong bo; se tu thu lai moi 30 giay, timestamp MQTT hien chua hop le cho Node-RED");
+  }
 
   // 7. Cấu hình Telegram Client: kiểm tra chứng chỉ api.telegram.org (Go Daddy Root G2)
   secured_client.setCACert(TELEGRAM_CERTIFICATE_ROOT);
@@ -778,6 +870,18 @@ void setup() {
 void loop() {
   unsigned long now = millis();
 
+  // SNTP có thể đến trễ trên mạng mô phỏng; thử lại định kỳ để telemetry có Unix timestamp hợp lệ.
+  if (clockSynced()) {
+    if (!ntpSyncReported) {
+      ntpSyncReported = true;
+      bootEpochSec = (long long)time(nullptr) - millis() / 1000;
+      Serial.println("[NTP] Da dong bo gio sau khi thu lai");
+    }
+  } else if (now - lastNtpConfigAttempt >= 30000) {
+    Serial.println("[NTP] Thu dong bo lai voi pool.ntp.org / time.google.com / time.cloudflare.com");
+    startNtpSync();
+  }
+
   // 1. Duy trì kết nối MQTT
   if (!mqttClient.connected()) {
     if (now - lastMqttReconnectAttempt > mqttReconnectInterval) {
@@ -802,12 +906,12 @@ void loop() {
     }
   }
 
-  // 3. Chu kỳ đọc 10 cảm biến HX711, cập nhật 10 OLED và publish MQTT
+  // 3. Chu kỳ đọc HX711, cập nhật OLED và publish MQTT (kể cả trạng thái chờ cảm biến)
   if (now - lastTelemetryTime > telemetryInterval) {
     lastTelemetryTime = now;
 
-    // Chỉ cập nhật UI/telemetry khi đủ 10 HX711 sẵn sàng để đọc đồng bộ.
-    if (!readAllScales()) return;
+    // Không để cảm biến chưa sẵn sàng chặn MQTT/UI; gửi trạng thái chờ nếu chưa có mẫu.
+    readAllScales();
 
     // Cập nhật 10 màn hình OLED ESL riêng biệt
     updateDisplays();
