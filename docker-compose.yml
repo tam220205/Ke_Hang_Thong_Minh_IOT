@@ -31,6 +31,7 @@ services:
       - "1880:1880"
     environment:
       - TZ=Asia/Ho_Chi_Minh
+      - NODE_OPTIONS=--dns-result-order=ipv4first
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_CHAT_IDS=${TELEGRAM_CHAT_IDS:-}
       - MQTT_HOST=${MQTT_HOST:-broker.hivemq.com}

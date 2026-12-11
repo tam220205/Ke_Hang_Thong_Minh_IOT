@@ -36,7 +36,7 @@ Mô hình có bốn tầng: ESP32 đo lường và điều khiển tại kệ; M
 Firmware đọc loadcell qua HX711, tính khối lượng và số lượng, điều khiển LED/OLED, gửi telemetry lên `nhom22/smartshelf/telemetry` và nhận lệnh từ `nhom22/smartshelf/cmd`. Nếu có cấu hình secrets, firmware xử lý `/start`, `/help`, `/status`, `/tare K01` đến `/tare K10`; cảnh báo thiếu hàng do Node-RED gửi để tránh trùng tin.
 
 ### 2. TẦNG KẾT NỐI – MQTT BROKER
-Firmware, Node-RED và dashboard mặc định cùng dùng HiveMQ Public (ESP32/Node-RED TCP 1883; web WSS 8884). Mosquitto trong Docker chỉ chạy khi bật profile `local-broker`; bật profile không tự chuyển các client sang broker local. HiveMQ Public phù hợp demo, không cung cấp quyền riêng tư cho topic công khai.
+Firmware, Node-RED và dashboard mặc định cùng dùng HiveMQ Public qua TLS (ESP32/Node-RED MQTTS cổng 8883 có kiểm tra chứng chỉ; web WSS cổng 8884) kèm ký HMAC-SHA256. Mosquitto trong Docker chỉ chạy khi bật profile `local-broker`; bật profile không tự chuyển các client sang broker local. HiveMQ Public phù hợp demo, không cung cấp quyền riêng tư cho topic công khai.
 
 ### 3. TẦNG XỬ LÝ DỊCH VỤ – NODE-RED
 Node-RED nhận telemetry cho K01–K10, tính thống kê, cập nhật giao diện, tạo cảnh báo Telegram và publish lệnh MQTT. Inject mô phỏng giao dịch không chạy tự động; chỉ bấm thủ công khi cần demo để tránh ghi đè dữ liệu cảm biến.
@@ -67,7 +67,7 @@ Dashboard hiển thị trạng thái, biểu đồ và cung cấp thao tác đi�
 
 ## 🔌 PHẦN C: SƠ ĐỒ CHÂN ĐẤU NỐI 10 KỆ HÀNG (PINOUT WIRING) KHỚP VỚI MÃ NGUỒN
 
-Dựa theo cấu hình chuẩn hóa định nghĩa trong [`src/main.cpp`](file:///c:/Users/boy/Documents/PlatformIO/Projects/tesst/src/main.cpp) và mô phỏng [`diagram.json`](file:///c:/Users/boy/Documents/PlatformIO/Projects/tesst/diagram.json):
+Dựa theo cấu hình chuẩn hóa định nghĩa trong [`src/main.cpp`](src/main.cpp) và mô phỏng [`diagram.json`](diagram.json):
 
 ```
 +-----------------------------------------------------------------------------------+
@@ -120,15 +120,16 @@ Dựa theo cấu hình chuẩn hóa định nghĩa trong [`src/main.cpp`](file:/
 
 ## 💻 PHẦN E: HƯỚNG DẪN SỬ DỤNG WEB DASHBOARD (PART 3)
 
-Web Server App hoàn chỉnh đã được tạo sẵn trong thư mục [`web/`](file:///c:/Users/boy/Documents/PlatformIO/Projects/tesst/web/index.html):
-* **[index.html](file:///c:/Users/boy/Documents/PlatformIO/Projects/tesst/web/index.html):** Giao diện chính Dark Mode / Glassmorphism.
-* **[style.css](file:///c:/Users/boy/Documents/PlatformIO/Projects/tesst/web/style.css):** Bảng màu thiết kế cao cấp, hiệu ứng micro-animations.
-* **[app.js](file:///c:/Users/boy/Documents/PlatformIO/Projects/tesst/web/app.js):** Xử lý kết nối MQTT WebSocket HiveMQ, Chart.js, lưu LocalStorage và gửi lệnh điều khiển.
+Web Server App hoàn chỉnh đã được tạo sẵn trong thư mục [`web/`](web/index.html):
+* **[index.html](web/index.html):** Giao diện vận hành nền sáng tối giản (Warm Neutral), bố cục dạng danh sách mật độ cao.
+* **[style.css](web/style.css):** Hệ thống CSS variables, màu nhấn xanh đậm `#1F6B4F`, trạng thái cảnh báo đỏ ưu tiên kệ thiếu hàng.
+* **[security.js](web/security.js):** Ký lệnh downlink bằng HMAC-SHA256 kèm `ts` + `nonce` và xác minh chữ ký telemetry.
+* **[app.js](web/app.js):** Xử lý kết nối MQTT WebSocket HiveMQ, Chart.js, lưu LocalStorage và gửi lệnh điều khiển.
 
 ### Cách chạy trang Web:
-1. Bạn chỉ cần **nhấp đúp chuột** vào file [`web/index.html`](file:///c:/Users/boy/Documents\PlatformIO\Projects\tesst\web\index.html) để mở trên Google Chrome / Edge (không cần cài thêm Web server).
-2. Trang web sẽ tự động kết nối với HiveMQ Public Broker qua đường truyền WebSocket Secure (`wss://broker.hivemq.com:8884/mqtt`).
-3. Nếu chưa cắm mạch ESP32 thật, bấm nút **"Bật Giả lập (Demo)"** ở góc trên bên phải để kích hoạt mô phỏng gói tin cảm biến nhảy số tự động, vẽ biểu đồ và phân tích dữ liệu phục vụ thuyết trình hoặc quay video demo!
+1. Chạy `docker compose up -d` và mở **`http://localhost:8088`** trên trình duyệt (đăng nhập tài khoản Nginx HTTP Basic Auth được tạo bởi `tools/setup_security.py`).
+2. Trang web sẽ tự động kết nối với HiveMQ Public Broker qua đường truyền WebSocket Secure (`wss://broker.hivemq.com:8884/mqtt`). Nhập `SHELF_HMAC_KEY` ở nút **Bảo mật** để xác minh telemetry và gửi lệnh điều khiển.
+3. Nếu chưa chạy mạch ESP32, bấm nút **"Giả lập"** ở góc trên bên phải để kích hoạt mô phỏng giao dịch, vẽ biểu đồ và kiểm tra cảnh báo.
 
 ---
 

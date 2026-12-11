@@ -13,18 +13,13 @@ const MQTT_CONFIG = {
   topicCmd: 'nhom22/smartshelf/cmd'
 };
 
-// 2. 10 SHELVES GROCERY STATE
+// 2. 5 SHELVES GROCERY STATE (1 ESP32 - 5 HX711 độc lập)
 let shelfState = {
-  K01: { id: 'K01', name: 'Coca-Cola 330ml', weight: 990, unit: 330, qty: 3, min: 3, low_stock: false, category: 'Đồ uống' },
-  K02: { id: 'K02', name: 'Mì Hảo Hảo', weight: 375, unit: 75, qty: 5, min: 5, low_stock: false, category: 'Ăn liền' },
-  K03: { id: 'K03', name: 'Bánh Oishi Snack', weight: 200, unit: 50, qty: 4, min: 4, low_stock: false, category: 'Bánh kẹo' },
-  K04: { id: 'K04', name: 'Sữa Vinamilk 180ml', weight: 760, unit: 190, qty: 4, min: 4, low_stock: false, category: 'Sữa tươi' },
-  K05: { id: 'K05', name: 'Bột giặt OMO 800g', weight: 2400, unit: 800, qty: 3, min: 2, low_stock: false, category: 'Hóa phẩm' },
-  K06: { id: 'K06', name: 'Dầu ăn Simply 1L', weight: 3680, unit: 920, qty: 4, min: 3, low_stock: false, category: 'Gia vị' },
-  K07: { id: 'K07', name: 'Nước mắm Nam Ngư', weight: 2200, unit: 550, qty: 4, min: 3, low_stock: false, category: 'Gia vị' },
-  K08: { id: 'K08', name: 'Bánh Chocopie Hộp', weight: 594, unit: 198, qty: 3, min: 2, low_stock: false, category: 'Bánh kẹo' },
-  K09: { id: 'K09', name: 'Trứng gà Ba Huân 10q', weight: 1800, unit: 600, qty: 3, min: 2, low_stock: false, category: 'Thực phẩm' },
-  K10: { id: 'K10', name: 'Tương ớt Chinsu 250g', weight: 1120, unit: 280, qty: 4, min: 3, low_stock: false, category: 'Gia vị' }
+  K01: { id: 'K01', name: 'Coca-Cola 330ml', weight: 990, unit: 330, qty: 3, min: 3, low_stock: true, category: 'Đồ uống' },
+  K02: { id: 'K02', name: 'Mì Hảo Hảo', weight: 375, unit: 75, qty: 5, min: 5, low_stock: true, category: 'Ăn liền' },
+  K03: { id: 'K03', name: 'Bánh Oishi Snack', weight: 200, unit: 50, qty: 4, min: 4, low_stock: true, category: 'Bánh kẹo' },
+  K04: { id: 'K04', name: 'Sữa Vinamilk 180ml', weight: 760, unit: 190, qty: 4, min: 4, low_stock: true, category: 'Sữa tươi' },
+  K05: { id: 'K05', name: 'Bột giặt OMO 800g', weight: 2400, unit: 800, qty: 3, min: 2, low_stock: false, category: 'Hóa phẩm' }
 };
 
 let mqttClient = null;
@@ -71,7 +66,7 @@ function normalizeShelfId(id) {
 
 // Telemetry được xác minh chữ ký HMAC khi đã nhập khóa; dù vậy mọi chuỗi nhận từ MQTT
 // vẫn được escape trước khi chèn bằng innerHTML (phòng thủ nhiều lớp).
-const VALID_SHELF_ID = /^K(0[1-9]|10)$/;
+const VALID_SHELF_ID = /^K0[1-5]$/;
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, ch => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -123,10 +118,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Initial render with default values
   updateUIWithTelemetry({
-    device: 'SmartGrocery_Hub10',
+    device: 'SmartGrocery_Hub5',
     uptime: 0,
     shelves: Object.values(shelfState),
-    total_alerts: 0
+    total_alerts: 4
   }, false);
 });
 
@@ -471,7 +466,7 @@ function generateAnalyticsInsights(shelves, alertCount) {
 
   if (alertCount === 0) {
     analysisEl.innerHTML = `
-      <p style="color: #34d399;"><i class="fa-solid fa-circle-check"></i> <strong>Toàn bộ 10 kệ hàng tạp hóa đều đang ở mức an toàn.</strong></p>
+      <p style="color: #34d399;"><i class="fa-solid fa-circle-check"></i> <strong>Toàn bộ 5 kệ hàng tạp hóa đều đang ở mức an toàn.</strong></p>
       <p>Hệ thống hoạt động ổn định. Tải trọng phân bổ tốt. Không phát hiện mặt hàng nào dưới ngưỡng báo động tối thiểu.</p>
     `;
     return;
@@ -484,7 +479,7 @@ function generateAnalyticsInsights(shelves, alertCount) {
   }).join('');
 
   analysisEl.innerHTML = `
-    <p style="color: #f87171;"><i class="fa-solid fa-triangle-exclamation"></i> <strong>PHÁT HIỆN ${alertCount}/10 KỆ HÀNG CẦN NHẬP BỔ SUNG GẤP:</strong></p>
+    <p style="color: #f87171;"><i class="fa-solid fa-triangle-exclamation"></i> <strong>PHÁT HIỆN ${alertCount}/5 KỆ HÀNG CẦN NHẬP BỔ SUNG GẤP:</strong></p>
     <ul style="margin-left: 20px; margin-top: 6px; display: flex; flex-direction: column; gap: 4px;">
       ${adviceItems}
     </ul>
@@ -530,25 +525,25 @@ function initChart() {
         legend: {
           position: 'top',
           labels: {
-            color: '#cbd5e1',
-            font: { family: 'Outfit', size: 12 },
+            color: '#1B1B1B',
+            font: { family: "'Be Vietnam Pro', sans-serif", size: 12 },
             boxWidth: 14
           }
         },
         tooltip: {
-          backgroundColor: 'rgba(15, 23, 42, 0.9)',
-          titleFont: { family: 'Outfit', weight: 'bold' },
-          bodyFont: { family: 'JetBrains Mono' }
+          backgroundColor: 'rgba(27, 27, 27, 0.92)',
+          titleFont: { family: "'Be Vietnam Pro', sans-serif", weight: 'bold' },
+          bodyFont: { family: "'Be Vietnam Pro', sans-serif" }
         }
       },
       scales: {
         x: {
-          grid: { color: 'rgba(255, 255, 255, 0.05)' },
-          ticks: { color: '#64748b', font: { family: 'JetBrains Mono', size: 11 } }
+          grid: { color: '#E2DFD7' },
+          ticks: { color: '#52524E', font: { family: "'Be Vietnam Pro', sans-serif", size: 11 } }
         },
         y: {
-          grid: { color: 'rgba(255, 255, 255, 0.05)' },
-          ticks: { color: '#64748b', font: { family: 'JetBrains Mono', size: 11 } }
+          grid: { color: '#E2DFD7' },
+          ticks: { color: '#52524E', font: { family: "'Be Vietnam Pro', sans-serif", size: 11 } }
         }
       }
     }
@@ -696,7 +691,7 @@ function toggleDemoMode() {
   if (isDemoMode) {
     if (btn) btn.classList.add('active-demo');
     if (btnText) btnText.textContent = 'Tắt Giả lập';
-    showToast('Đã BẬT mô phỏng giao dịch mua sắm 10 kệ tạp hóa!', 'info');
+    showToast('Đã BẬT mô phỏng giao dịch mua sắm 5 kệ tạp hóa!', 'info');
 
     demoInterval = setInterval(() => {
       const dummyUptime = Math.floor(performance.now() / 1000);
@@ -720,7 +715,7 @@ function toggleDemoMode() {
       const simulatedAlerts = simulatedShelves.filter(s => s.low_stock).length;
 
       updateUIWithTelemetry({
-        device: 'ESP32_SmartShelf_10Tiers (Giả lập)',
+        device: 'ESP32_SmartShelf_5Tiers (Giả lập)',
         source: 'browser-demo',
         store: 'TapHoaSmart_Q7',
         uptime: dummyUptime,
@@ -730,7 +725,7 @@ function toggleDemoMode() {
     }, 2800);
   } else {
     if (btn) btn.classList.remove('active-demo');
-    if (btnText) btnText.textContent = 'Bật Giả lập (Demo)';
+    if (btnText) btnText.textContent = 'Giả lập';
     clearInterval(demoInterval);
     const sourceNote = document.getElementById('telemetry-source-note');
     if (sourceNote) {
@@ -844,7 +839,7 @@ function exportToCSV() {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  showToast('Đã xuất báo cáo kiểm kê 10 mặt hàng thành công!', 'success');
+  showToast('Đã xuất báo cáo kiểm kê 5 mặt hàng thành công!', 'success');
 }
 
 // ==============================================================================
