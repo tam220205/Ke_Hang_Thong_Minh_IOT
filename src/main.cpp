@@ -1,16 +1,16 @@
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <UniversalTelegramBot.h>
-#include <Wire.h>
+#include "HX711.h"
+#include "mbedtls/md.h"
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
-#include "HX711.h"
-#include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
-#include <time.h>
+#include <PubSubClient.h>
+#include <UniversalTelegramBot.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <Wire.h>
 #include <sys/time.h>
-#include "mbedtls/md.h"
+#include <time.h>
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -50,42 +50,45 @@
 const int NUM_SHELVES = 5;
 
 // 5 Con trỏ Màn hình OLED riêng cho 5 Kệ hàng (Electronic Shelf Labels - ESL)
-Adafruit_SSD1306* oleds[NUM_SHELVES];
+Adafruit_SSD1306 *oleds[NUM_SHELVES];
 
-// Wokwi mô phỏng 5 địa chỉ riêng. Phần cứng dùng 5 OLED cùng địa chỉ 0x3C cần 1 bộ TCA9548A (0x70).
+// Wokwi mô phỏng 5 địa chỉ riêng. Phần cứng dùng 5 OLED cùng địa chỉ 0x3C cần 1
+// bộ TCA9548A (0x70).
 #ifndef OLED_USE_TCA9548A
 #define OLED_USE_TCA9548A 0
 #endif
 
 #if OLED_USE_TCA9548A
-// 1 bộ TCA9548A có 8 kênh, đủ quản lý toàn bộ 5 OLED (kênh 0-4) tại địa chỉ 0x3C.
+// 1 bộ TCA9548A có 8 kênh, đủ quản lý toàn bộ 5 OLED (kênh 0-4) tại địa chỉ
+// 0x3C.
 const uint8_t OLED_I2C_ADDR = 0x3C;
 const uint8_t OLED_MUX_ADDR = 0x70;
 #else
-const uint8_t OLED_ADDRS[NUM_SHELVES] = {
-  0x30, 0x31, 0x32, 0x33, 0x34
-};
+const uint8_t OLED_ADDRS[NUM_SHELVES] = {0x30, 0x31, 0x32, 0x33, 0x34};
 #endif
 
 // ==========================================
 // 2. CẤU HÌNH MẠNG WIFI & MQTT BROKER
 // ==========================================
-const char* ssid = "Wokwi-GUEST";
-const char* password = "";
+const char *ssid = "Wokwi-GUEST";
+const char *password = "";
 
-// OWASP I2: kết nối broker qua TLS có kiểm tra chứng chỉ, có tên đăng nhập/mật khẩu khi broker yêu cầu.
-const char* mqtt_server = MQTT_HOST;
-const int   mqtt_port   = MQTT_PORT;
-const char* mqtt_user   = MQTT_USERNAME;
-const char* mqtt_pass   = MQTT_PASSWORD;
+// OWASP I2: kết nối broker qua TLS có kiểm tra chứng chỉ, có tên đăng nhập/mật
+// khẩu khi broker yêu cầu.
+const char *mqtt_server = MQTT_HOST;
+const int mqtt_port = MQTT_PORT;
+const char *mqtt_user = MQTT_USERNAME;
+const char *mqtt_pass = MQTT_PASSWORD;
 
-const char* TOPIC_TELEMETRY = "nhom22/smartshelf/telemetry"; // ESP32 -> Broker -> Web/Node-RED
-const char* TOPIC_CMD       = "nhom22/smartshelf/cmd";       // Web/Node-RED -> ESP32
+const char *TOPIC_TELEMETRY =
+    "nhom22/smartshelf/telemetry"; // ESP32 -> Broker -> Web/Node-RED
+const char *TOPIC_CMD = "nhom22/smartshelf/cmd"; // Web/Node-RED -> ESP32
 
-// Bản tin 10 kệ dài khoảng 1.040-1.110 byte (hơn nữa nếu đổi tên sản phẩm). PubSubClient chỉ gửi được
-// khi 5 + 2 + độ dài topic + độ dài nội dung <= bộ đệm, nên bộ đệm 1024 byte (tối đa 990 byte nội dung) không đủ.
+// Bản tin 10 kệ dài khoảng 1.040-1.110 byte (hơn nữa nếu đổi tên sản phẩm).
+// PubSubClient chỉ gửi được khi 5 + 2 + độ dài topic + độ dài nội dung <= bộ
+// đệm, nên bộ đệm 1024 byte (tối đa 990 byte nội dung) không đủ.
 const uint16_t MQTT_BUFFER_SIZE = 2048;
-const size_t   JSON_BUFFER_SIZE = 1536;
+const size_t JSON_BUFFER_SIZE = 1536;
 
 #if MQTT_USE_TLS
 WiFiClientSecure espClient;
@@ -98,27 +101,29 @@ Preferences prefs;
 // ==========================================
 // 2b. KÝ VÀ KIỂM TRA BẢN TIN BẰNG HMAC-SHA256 (OWASP I2/I3)
 // ==========================================
-// Bản tin đã ký = JSON gốc S, bỏ dấu '}' cuối, nối thêm ,"sig":"<hex HMAC(S)>"}.
-// Bên nhận cắt phần chữ ký, ghép lại '}' để có đúng S rồi tính lại HMAC.
-// Lệnh phải có "ts" (ms Unix) lệch không quá 120 s và "nonce" chưa dùng, để chống phát lại.
-const char* HMAC_KEY = SHELF_HMAC_KEY;
-const bool  hmacConfigured = strlen(SHELF_HMAC_KEY) >= 16;
+// Bản tin đã ký = JSON gốc S, bỏ dấu '}' cuối, nối thêm ,"sig":"<hex
+// HMAC(S)>"}. Bên nhận cắt phần chữ ký, ghép lại '}' để có đúng S rồi tính lại
+// HMAC. Lệnh phải có "ts" (ms Unix) lệch không quá 120 s và "nonce" chưa dùng,
+// để chống phát lại.
+const char *HMAC_KEY = SHELF_HMAC_KEY;
+const bool hmacConfigured = strlen(SHELF_HMAC_KEY) >= 16;
 const size_t SIG_HEX_LEN = 64;
-const char   SIG_PREFIX[] = ",\"sig\":\"";
-const size_t SIG_SUFFIX_LEN = sizeof(SIG_PREFIX) - 1 + SIG_HEX_LEN + 2; // ,"sig":" + 64 hex + "}
-const long   CMD_MAX_SKEW_SEC = 120;
+const char SIG_PREFIX[] = ",\"sig\":\"";
+const size_t SIG_SUFFIX_LEN =
+    sizeof(SIG_PREFIX) - 1 + SIG_HEX_LEN + 2; // ,"sig":" + 64 hex + "}
+const long CMD_MAX_SKEW_SEC = 120;
 const time_t TIME_VALID_AFTER = 1700000000; // 2023-11: đồng hồ đã đồng bộ NTP
 
-bool hmacSha256Hex(const char* data, size_t len, char out[SIG_HEX_LEN + 1]) {
+bool hmacSha256Hex(const char *data, size_t len, char out[SIG_HEX_LEN + 1]) {
   uint8_t mac[32];
-  const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  if (mbedtls_md_hmac(info, (const uint8_t*)HMAC_KEY, strlen(HMAC_KEY),
-                      (const uint8_t*)data, len, mac) != 0) {
+  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (mbedtls_md_hmac(info, (const uint8_t *)HMAC_KEY, strlen(HMAC_KEY),
+                      (const uint8_t *)data, len, mac) != 0) {
     return false;
   }
   static const char hex[] = "0123456789abcdef";
   for (int i = 0; i < 32; i++) {
-    out[2 * i]     = hex[mac[i] >> 4];
+    out[2 * i] = hex[mac[i] >> 4];
     out[2 * i + 1] = hex[mac[i] & 0x0F];
   }
   out[SIG_HEX_LEN] = '\0';
@@ -126,37 +131,50 @@ bool hmacSha256Hex(const char* data, size_t len, char out[SIG_HEX_LEN + 1]) {
 }
 
 // So sánh thời gian hằng số để không lộ chữ ký qua thời gian phản hồi.
-bool constantTimeEquals(const char* a, const char* b, size_t len) {
+bool constantTimeEquals(const char *a, const char *b, size_t len) {
   uint8_t diff = 0;
-  for (size_t i = 0; i < len; i++) diff |= (uint8_t)(a[i] ^ b[i]);
+  for (size_t i = 0; i < len; i++)
+    diff |= (uint8_t)(a[i] ^ b[i]);
   return diff == 0;
 }
 
 // Kiểm tra chữ ký; nếu hợp lệ, ghi JSON gốc (không có "sig") vào out.
-bool verifySignedMessage(const char* msg, size_t len, char* out, size_t outSize) {
-  if (!hmacConfigured || len <= SIG_SUFFIX_LEN + 1) return false;
-  const size_t bodyLen = len - SIG_SUFFIX_LEN;      // phần trước ,"sig":"
-  if (bodyLen + 2 > outSize) return false;
-  if (strncmp(msg + bodyLen, SIG_PREFIX, sizeof(SIG_PREFIX) - 1) != 0) return false;
-  if (msg[len - 2] != '"' || msg[len - 1] != '}') return false;
+bool verifySignedMessage(const char *msg, size_t len, char *out,
+                         size_t outSize) {
+  if (!hmacConfigured || len <= SIG_SUFFIX_LEN + 1)
+    return false;
+  const size_t bodyLen = len - SIG_SUFFIX_LEN; // phần trước ,"sig":"
+  if (bodyLen + 2 > outSize)
+    return false;
+  if (strncmp(msg + bodyLen, SIG_PREFIX, sizeof(SIG_PREFIX) - 1) != 0)
+    return false;
+  if (msg[len - 2] != '"' || msg[len - 1] != '}')
+    return false;
 
   memcpy(out, msg, bodyLen);
   out[bodyLen] = '}';
   out[bodyLen + 1] = '\0';
 
   char expected[SIG_HEX_LEN + 1];
-  if (!hmacSha256Hex(out, bodyLen + 1, expected)) return false;
-  return constantTimeEquals(expected, msg + bodyLen + sizeof(SIG_PREFIX) - 1, SIG_HEX_LEN);
+  if (!hmacSha256Hex(out, bodyLen + 1, expected))
+    return false;
+  return constantTimeEquals(expected, msg + bodyLen + sizeof(SIG_PREFIX) - 1,
+                            SIG_HEX_LEN);
 }
 
-// Ghi chữ ký vào cuối JSON trong buf (độ dài n). Trả về độ dài mới, 0 nếu không đủ chỗ.
-size_t appendSignature(char* buf, size_t n, size_t bufSize) {
-  if (n < 2 || buf[n - 1] != '}' || n - 1 + SIG_SUFFIX_LEN + 1 > bufSize) return 0;
+// Ghi chữ ký vào cuối JSON trong buf (độ dài n). Trả về độ dài mới, 0 nếu không
+// đủ chỗ.
+size_t appendSignature(char *buf, size_t n, size_t bufSize) {
+  if (n < 2 || buf[n - 1] != '}' || n - 1 + SIG_SUFFIX_LEN + 1 > bufSize)
+    return 0;
   char sig[SIG_HEX_LEN + 1];
-  if (!hmacSha256Hex(buf, n, sig)) return 0;
+  if (!hmacSha256Hex(buf, n, sig))
+    return 0;
   size_t pos = n - 1;
-  memcpy(buf + pos, SIG_PREFIX, sizeof(SIG_PREFIX) - 1); pos += sizeof(SIG_PREFIX) - 1;
-  memcpy(buf + pos, sig, SIG_HEX_LEN);                   pos += SIG_HEX_LEN;
+  memcpy(buf + pos, SIG_PREFIX, sizeof(SIG_PREFIX) - 1);
+  pos += sizeof(SIG_PREFIX) - 1;
+  memcpy(buf + pos, sig, SIG_HEX_LEN);
+  pos += SIG_HEX_LEN;
   buf[pos++] = '"';
   buf[pos++] = '}';
   buf[pos] = '\0';
@@ -165,14 +183,17 @@ size_t appendSignature(char* buf, size_t n, size_t bufSize) {
 
 bool clockSynced() { return time(nullptr) > TIME_VALID_AFTER; }
 
-// Dự phòng khi Wokwi/mạng chặn UDP 123 (NTP): lấy giờ UTC từ header Date qua HTTPS (có kiểm tra chứng chỉ gốc).
+// Dự phòng khi Wokwi/mạng chặn UDP 123 (NTP): lấy giờ UTC từ header Date qua
+// HTTPS (có kiểm tra chứng chỉ gốc).
 bool syncTimeViaHttpsFallback() {
   WiFiClientSecure client;
   client.setCACert(TELEGRAM_CERTIFICATE_ROOT);
   client.setTimeout(4000);
-  if (!client.connect("api.telegram.org", 443)) return false;
+  if (!client.connect("api.telegram.org", 443))
+    return false;
 
-  client.print("HEAD / HTTP/1.1\r\nHost: api.telegram.org\r\nConnection: close\r\n\r\n");
+  client.print(
+      "HEAD / HTTP/1.1\r\nHost: api.telegram.org\r\nConnection: close\r\n\r\n");
   unsigned long deadline = millis() + 5000;
   while (client.connected() && !client.available() && millis() < deadline) {
     delay(20);
@@ -187,25 +208,29 @@ bool syncTimeViaHttpsFallback() {
     String line = client.readStringUntil('\n');
     line.trim();
     if (line.length() == 0) {
-      if (gotStatus) break;
+      if (gotStatus)
+        break;
       continue;
     }
     gotStatus = true;
     if (line.startsWith("Date:") || line.startsWith("date:")) {
       char wk[8], mon[8];
       int d, y, hh, mm, ss;
-      if (sscanf(line.c_str() + 5, " %7[^,], %d %7s %d %d:%d:%d", wk, &d, mon, &y, &hh, &mm, &ss) == 7) {
-        static const char* MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
-        const char* p = strstr(MONTHS, mon);
+      if (sscanf(line.c_str() + 5, " %7[^,], %d %7s %d %d:%d:%d", wk, &d, mon,
+                 &y, &hh, &mm, &ss) == 7) {
+        static const char *MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+        const char *p = strstr(MONTHS, mon);
         if (p && (p - MONTHS) % 3 == 0) {
           int m = (int)((p - MONTHS) / 3) + 1;
           int yy = y - (m <= 2 ? 1 : 0);
           long era = (yy >= 0 ? yy : yy - 399) / 400;
           unsigned yoe = (unsigned)(yy - era * 400);
-          unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + (unsigned)d - 1;
+          unsigned doy =
+              (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + (unsigned)d - 1;
           unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
           long long days = era * 146097LL + (long long)doe - 719468LL;
-          struct timeval tv = { (time_t)(days * 86400LL + hh * 3600LL + mm * 60LL + ss), 0 };
+          struct timeval tv = {
+              (time_t)(days * 86400LL + hh * 3600LL + mm * 60LL + ss), 0};
           settimeofday(&tv, nullptr);
           synced = clockSynced();
         }
@@ -222,14 +247,15 @@ const int NONCE_CACHE = 16;
 char recentNonces[NONCE_CACHE][33];
 int nonceHead = 0;
 
-bool nonceSeen(const char* nonce) {
+bool nonceSeen(const char *nonce) {
   for (int i = 0; i < NONCE_CACHE; i++) {
-    if (strcmp(recentNonces[i], nonce) == 0) return true;
+    if (strcmp(recentNonces[i], nonce) == 0)
+      return true;
   }
   return false;
 }
 
-void rememberNonce(const char* nonce) {
+void rememberNonce(const char *nonce) {
   strncpy(recentNonces[nonceHead], nonce, 32);
   recentNonces[nonceHead][32] = '\0';
   nonceHead = (nonceHead + 1) % NONCE_CACHE;
@@ -238,26 +264,31 @@ void rememberNonce(const char* nonce) {
 // ==========================================
 // 3. CẤU HÌNH TELEGRAM BOT TRỰC TIẾP
 // ==========================================
-const char* BOT_TOKEN = TELEGRAM_BOT_TOKEN;
-const char* CHAT_IDS[] = TELEGRAM_CHAT_IDS;
+const char *BOT_TOKEN = TELEGRAM_BOT_TOKEN;
+const char *CHAT_IDS[] = TELEGRAM_CHAT_IDS;
 const int NUM_USERS = sizeof(CHAT_IDS) / sizeof(CHAT_IDS[0]);
-const bool telegramConfigured = (BOT_TOKEN[0] != '\0' && CHAT_IDS[0][0] != '\0');
+const bool telegramConfigured =
+    (BOT_TOKEN[0] != '\0' && CHAT_IDS[0][0] != '\0');
 
 WiFiClientSecure secured_client;
 UniversalTelegramBot bot(BOT_TOKEN, secured_client);
 
 // OWASP I1/I3: chỉ các chat ID khai báo trong secrets.h mới được dùng lệnh bot.
-bool isAuthorizedChat(const String& chatId) {
+bool isAuthorizedChat(const String &chatId) {
   for (int u = 0; u < NUM_USERS; u++) {
-    if (CHAT_IDS[u][0] != '\0' && chatId == CHAT_IDS[u]) return true;
+    if (CHAT_IDS[u][0] != '\0' && chatId == CHAT_IDS[u])
+      return true;
   }
   return false;
 }
 
-void sendTelegramToAll(const String& message, const String& parseMode = "Markdown") {
-  if (!telegramConfigured) return;
+void sendTelegramToAll(const String &message,
+                       const String &parseMode = "Markdown") {
+  if (!telegramConfigured)
+    return;
   for (int u = 0; u < NUM_USERS; u++) {
-    if (CHAT_IDS[u][0] == '\0') continue;
+    if (CHAT_IDS[u][0] == '\0')
+      continue;
     bot.sendMessage(CHAT_IDS[u], message, parseMode);
     delay(150);
   }
@@ -270,29 +301,30 @@ const unsigned long telegramCheckInterval = 15000;
 // 4. ĐỊNH NGHĨA 5 KỆ HÀNG TRÊN SƠ ĐỒ WOKWI (MỖI KỆ 1 CẶP DT/SCK RIÊNG)
 // ==========================================
 struct Shelf {
-  const char* id;          // "K01" .. "K05"
-  String name;             // Tên sản phẩm tạp hóa
-  float unit_weight;       // Khối lượng 1 đơn vị (gram)
-  int min_qty;             // Ngưỡng báo động số lượng
-  int dout_pin;            // Chân DT riêng biệt (GPIO 2 chiều an toàn)
-  int sck_pin;             // Chân SCK riêng biệt (GPIO 2 chiều an toàn)
-  int led_pin;             // Chân điều khiển LED cảnh báo
-  long tare_offset;        // Offset hiệu chuẩn 0g lưu trong Flash
-  long last_raw;           // Giá trị raw 24-bit gần nhất từ HX711
-  float current_weight;    // gram
-  int current_qty;         // số lượng hiện tại
-  bool is_low_stock;       // cờ thiếu hàng
-  HX711 scale;             // Đối tượng thư viện HX711 độc lập cho từng kệ
+  const char *id;       // "K01" .. "K05"
+  String name;          // Tên sản phẩm tạp hóa
+  float unit_weight;    // Khối lượng 1 đơn vị (gram)
+  int min_qty;          // Ngưỡng báo động số lượng
+  int dout_pin;         // Chân DT riêng biệt (GPIO 2 chiều an toàn)
+  int sck_pin;          // Chân SCK riêng biệt (GPIO 2 chiều an toàn)
+  int led_pin;          // Chân điều khiển LED cảnh báo
+  long tare_offset;     // Offset hiệu chuẩn 0g lưu trong Flash
+  long last_raw;        // Giá trị raw 24-bit gần nhất từ HX711
+  float current_weight; // gram
+  int current_qty;      // số lượng hiện tại
+  bool is_low_stock;    // cờ thiếu hàng
+  HX711 scale;          // Đối tượng thư viện HX711 độc lập cho từng kệ
 };
 
-// Danh sách 5 Kệ hàng khớp 100% với sơ đồ diagram.json (không dùng GPIO 34/35/36/39, không dùng GPIO 12)
+// Danh sách 5 Kệ hàng khớp 100% với sơ đồ diagram.json (không dùng GPIO
+// 34/35/36/39, không dùng GPIO 12)
 Shelf shelves[NUM_SHELVES] = {
-  {"K01", "Coca-Cola 330ml", 330.0, 3, 19, 18,  2, 0, 0, 0.0, 0, true, HX711()},
-  {"K02", "Mi Hao Hao",       75.0, 5,  5, 17,  4, 0, 0, 0.0, 0, true, HX711()},
-  {"K03", "Banh Oishi",       50.0, 4, 23, 16, 27, 0, 0, 0.0, 0, true, HX711()},
-  {"K04", "Sua Vinamilk",    190.0, 4, 32, 14, 25, 0, 0, 0.0, 0, true, HX711()},
-  {"K05", "Bot giat OMO",    800.0, 2, 33, 13, 26, 0, 0, 0.0, 0, true, HX711()}
-};
+    {"K01", "Coca-Cola 330ml", 330.0, 3, 19, 18, 2, 0, 0, 0.0, 0, true,
+     HX711()},
+    {"K02", "Mi Hao Hao", 75.0, 5, 5, 17, 4, 0, 0, 0.0, 0, true, HX711()},
+    {"K03", "Banh Oishi", 50.0, 4, 23, 16, 27, 0, 0, 0.0, 0, true, HX711()},
+    {"K04", "Sua Vinamilk", 190.0, 4, 32, 14, 25, 0, 0, 0.0, 0, true, HX711()},
+    {"K05", "Bot giat OMO", 800.0, 2, 33, 13, 26, 0, 0, 0.0, 0, true, HX711()}};
 
 unsigned long lastTelemetryTime = 0;
 const unsigned long telemetryInterval = 2500; // Gửi MQTT mỗi 2.5s
@@ -308,15 +340,21 @@ void loadPreferences() {
   for (int i = 0; i < NUM_SHELVES; i++) {
     String keyName = String(shelves[i].id) + "_n";
     String keyUnit = String(shelves[i].id) + "_u";
-    String keyMin  = String(shelves[i].id) + "_m";
+    String keyMin = String(shelves[i].id) + "_m";
 
-    if (prefs.isKey(keyName.c_str())) shelves[i].name = prefs.getString(keyName.c_str(), shelves[i].name);
-    if (prefs.isKey(keyUnit.c_str())) shelves[i].unit_weight = prefs.getFloat(keyUnit.c_str(), shelves[i].unit_weight);
-    if (prefs.isKey(keyMin.c_str()))  shelves[i].min_qty = prefs.getInt(keyMin.c_str(), shelves[i].min_qty);
+    if (prefs.isKey(keyName.c_str()))
+      shelves[i].name = prefs.getString(keyName.c_str(), shelves[i].name);
+    if (prefs.isKey(keyUnit.c_str()))
+      shelves[i].unit_weight =
+          prefs.getFloat(keyUnit.c_str(), shelves[i].unit_weight);
+    if (prefs.isKey(keyMin.c_str()))
+      shelves[i].min_qty = prefs.getInt(keyMin.c_str(), shelves[i].min_qty);
 
-    // Độ lệch tare được lưu riêng để không phải hiệu chuẩn lại sau khi mất điện.
+    // Độ lệch tare được lưu riêng để không phải hiệu chuẩn lại sau khi mất
+    // điện.
     String keyTare = String(shelves[i].id) + "_t";
-    if (prefs.isKey(keyTare.c_str())) shelves[i].tare_offset = prefs.getLong(keyTare.c_str(), 0);
+    if (prefs.isKey(keyTare.c_str()))
+      shelves[i].tare_offset = prefs.getLong(keyTare.c_str(), 0);
   }
   prefs.end();
 }
@@ -332,7 +370,7 @@ void saveShelfConfig(int index) {
   prefs.begin("taphoa5", false);
   String keyName = String(shelves[index].id) + "_n";
   String keyUnit = String(shelves[index].id) + "_u";
-  String keyMin  = String(shelves[index].id) + "_m";
+  String keyMin = String(shelves[index].id) + "_m";
 
   prefs.putString(keyName.c_str(), shelves[index].name);
   prefs.putFloat(keyUnit.c_str(), shelves[index].unit_weight);
@@ -345,8 +383,8 @@ void saveShelfConfig(int index) {
 // ==========================================
 bool readShelfScale(int i) {
   if (!shelves[i].scale.wait_ready_timeout(120, 5)) {
-    Serial.printf("[HX711] %s (DT=%d, SCK=%d) chua san sang\n",
-                  shelves[i].id, shelves[i].dout_pin, shelves[i].sck_pin);
+    Serial.printf("[HX711] %s (DT=%d, SCK=%d) chua san sang\n", shelves[i].id,
+                  shelves[i].dout_pin, shelves[i].sck_pin);
     return false;
   }
   long raw = shelves[i].scale.read();
@@ -355,11 +393,13 @@ bool readShelfScale(int i) {
   long netVal = raw - shelves[i].tare_offset;
   // Chuẩn hóa theo tỉ lệ Wokwi HX711 (420 xung = 1kg = 1000g)
   float weight = ((float)netVal / 420.0f) * 1000.0f;
-  if (weight < 0) weight = 0;
+  if (weight < 0)
+    weight = 0;
   shelves[i].current_weight = weight;
 
   if (shelves[i].unit_weight > 0) {
-    shelves[i].current_qty = round(shelves[i].current_weight / shelves[i].unit_weight);
+    shelves[i].current_qty =
+        round(shelves[i].current_weight / shelves[i].unit_weight);
   } else {
     shelves[i].current_qty = 0;
   }
@@ -373,14 +413,16 @@ bool readShelfScale(int i) {
 bool readAllScales() {
   int okCount = 0;
   for (int i = 0; i < NUM_SHELVES; i++) {
-    if (readShelfScale(i)) okCount++;
+    if (readShelfScale(i))
+      okCount++;
   }
   return okCount > 0;
 }
 
 bool selectOLEDChannel(uint8_t channel) {
 #if OLED_USE_TCA9548A
-  if (channel >= NUM_SHELVES) return false;
+  if (channel >= NUM_SHELVES)
+    return false;
   Wire.beginTransmission(OLED_MUX_ADDR);
   Wire.write((uint8_t)(1u << channel));
   return Wire.endTransmission() == 0;
@@ -395,8 +437,10 @@ bool selectOLEDChannel(uint8_t channel) {
 // ==========================================
 void updateDisplays() {
   for (int i = 0; i < NUM_SHELVES; i++) {
-    if (!oleds[i]) continue;
-    if (!selectOLEDChannel(i)) continue;
+    if (!oleds[i])
+      continue;
+    if (!selectOLEDChannel(i))
+      continue;
     oleds[i]->clearDisplay();
 
     // Dòng 1: Banner đen trên nền trắng nổi bật tên sản phẩm và mã kệ
@@ -444,7 +488,8 @@ void updateDisplays() {
 // 8. GỬI DỮ LIỆU TELEMETRY 5 KỆ QUA MQTT (JSON)
 // ==========================================
 void publishTelemetry() {
-  if (!mqttClient.connected()) return;
+  if (!mqttClient.connected())
+    return;
 
   JsonDocument doc;
   doc["device"] = "ESP32_SmartShelf_5Tiers";
@@ -452,7 +497,8 @@ void publishTelemetry() {
   doc["node_id"] = "NODE_01";
   doc["store"] = "TapHoaSmart";
   doc["uptime"] = millis() / 1000;
-  // Thời điểm gửi (giây Unix, 0 nếu chưa đồng bộ NTP) để bên nhận loại bản tin cũ bị phát lại.
+  // Thời điểm gửi (giây Unix, 0 nếu chưa đồng bộ NTP) để bên nhận loại bản tin
+  // cũ bị phát lại.
   doc["ts"] = clockSynced() ? (long long)time(nullptr) : 0LL;
 
   int totalAlert = 0;
@@ -460,15 +506,16 @@ void publishTelemetry() {
 
   for (int i = 0; i < NUM_SHELVES; i++) {
     JsonObject obj = array.add<JsonObject>();
-    obj["id"]        = shelves[i].id;
-    obj["name"]      = shelves[i].name;
-    obj["weight"]    = (int)shelves[i].current_weight;
-    obj["unit"]      = (int)shelves[i].unit_weight;
-    obj["qty"]       = shelves[i].current_qty;
-    obj["min"]       = shelves[i].min_qty;
+    obj["id"] = shelves[i].id;
+    obj["name"] = shelves[i].name;
+    obj["weight"] = (int)shelves[i].current_weight;
+    obj["unit"] = (int)shelves[i].unit_weight;
+    obj["qty"] = shelves[i].current_qty;
+    obj["min"] = shelves[i].min_qty;
     obj["low_stock"] = shelves[i].is_low_stock;
 
-    if (shelves[i].is_low_stock) totalAlert++;
+    if (shelves[i].is_low_stock)
+      totalAlert++;
   }
   doc["total_alerts"] = totalAlert;
 
@@ -492,7 +539,8 @@ void publishTelemetry() {
 
   bool success = mqttClient.publish(TOPIC_TELEMETRY, buffer);
   if (success) {
-    Serial.printf("[MQTT PUB] -> %s (5 ke: %d bytes)\n", TOPIC_TELEMETRY, (int)n);
+    Serial.printf("[MQTT PUB] -> %s (5 ke: %d bytes)\n", TOPIC_TELEMETRY,
+                  (int)n);
   } else {
     Serial.printf("[MQTT PUB] LOI: gui that bai (%d bytes, bo dem %u)\n",
                   (int)n, (unsigned)mqttClient.getBufferSize());
@@ -502,7 +550,7 @@ void publishTelemetry() {
 // ==========================================
 // 9. TƯƠNG TÁC LỆNH TELEGRAM BOT
 // ==========================================
-bool isShelfMatch(const char* target, const char* shelfId);
+bool isShelfMatch(const char *target, const char *shelfId);
 
 void handleTelegramIncoming(int numNewMessages) {
   for (int i = 0; i < numNewMessages; i++) {
@@ -511,8 +559,10 @@ void handleTelegramIncoming(int numNewMessages) {
     String fromName = bot.messages[i].from_name;
 
     if (!isAuthorizedChat(senderChatId)) {
-      Serial.printf("[TELEGRAM] Tu choi lenh tu chat khong duoc phep: %s\n", senderChatId.c_str());
-      bot.sendMessage(senderChatId, "Bạn không có quyền điều khiển hệ thống này.");
+      Serial.printf("[TELEGRAM] Tu choi lenh tu chat khong duoc phep: %s\n",
+                    senderChatId.c_str());
+      bot.sendMessage(senderChatId,
+                      "Bạn không có quyền điều khiển hệ thống này.");
       continue;
     }
 
@@ -522,13 +572,14 @@ void handleTelegramIncoming(int numNewMessages) {
       welcome += "👉 /status : Xem tình trạng tồn kho cả 5 kệ\n";
       welcome += "👉 /tare K01 (đến K05) : Hiệu chuẩn 0g cho kệ\n";
       bot.sendMessage(senderChatId, welcome, "Markdown");
-    }
-    else if (text == "/status") {
+    } else if (text == "/status") {
       String statusMsg = "📊 *TÌNH TRẠNG 5 KỆ HÀNG TẠP HÓA:*\n\n";
       for (int s = 0; s < NUM_SHELVES; s++) {
         statusMsg += (shelves[s].is_low_stock ? "🔴" : "🟢");
-        statusMsg += " *[" + String(shelves[s].id) + "] " + shelves[s].name + "*: ";
-        statusMsg += String(shelves[s].current_qty) + " món (" + String((int)shelves[s].current_weight) + "g)";
+        statusMsg +=
+            " *[" + String(shelves[s].id) + "] " + shelves[s].name + "*: ";
+        statusMsg += String(shelves[s].current_qty) + " món (" +
+                     String((int)shelves[s].current_weight) + "g)";
         if (shelves[s].is_low_stock) {
           statusMsg += " ⚠️ *THIẾU!*\n";
         } else {
@@ -536,8 +587,7 @@ void handleTelegramIncoming(int numNewMessages) {
         }
       }
       bot.sendMessage(senderChatId, statusMsg, "Markdown");
-    }
-    else if (text.startsWith("/tare ")) {
+    } else if (text.startsWith("/tare ")) {
       String targetId = text.substring(6);
       targetId.trim();
       int shelfIndex = -1;
@@ -549,11 +599,12 @@ void handleTelegramIncoming(int numNewMessages) {
       }
 
       if (shelfIndex < 0) {
-        bot.sendMessage(senderChatId, "Mã kệ không hợp lệ. Dùng /tare K01 đến /tare K05.");
+        bot.sendMessage(senderChatId,
+                        "Mã kệ không hợp lệ. Dùng /tare K01 đến /tare K05.");
         continue;
       }
 
-      Shelf& shelf = shelves[shelfIndex];
+      Shelf &shelf = shelves[shelfIndex];
       readShelfScale(shelfIndex);
       shelf.tare_offset = shelf.last_raw;
       saveTareOffset(shelfIndex);
@@ -572,12 +623,15 @@ void handleTelegramIncoming(int numNewMessages) {
 }
 
 // Helper: So khớp mã K1 và K01
-bool isShelfMatch(const char* target, const char* shelfId) {
-  if (strcmp(target, shelfId) == 0) return true;
-  if (strlen(target) == 2 && strlen(shelfId) == 3 && target[0] == 'K' && shelfId[0] == 'K') {
+bool isShelfMatch(const char *target, const char *shelfId) {
+  if (strcmp(target, shelfId) == 0)
+    return true;
+  if (strlen(target) == 2 && strlen(shelfId) == 3 && target[0] == 'K' &&
+      shelfId[0] == 'K') {
     return target[1] == shelfId[2];
   }
-  if (strlen(target) == 3 && strlen(shelfId) == 2 && target[0] == 'K' && shelfId[0] == 'K') {
+  if (strlen(target) == 3 && strlen(shelfId) == 2 && target[0] == 'K' &&
+      shelfId[0] == 'K') {
     return target[2] == shelfId[1];
   }
   return false;
@@ -586,19 +640,22 @@ bool isShelfMatch(const char* target, const char* shelfId) {
 // ==========================================
 // 10. XỬ LÝ LỆNH DOWNLINK (MQTT CMD)
 // ==========================================
-// payload là JSON đã qua kiểm tra chữ ký. Hàm còn kiểm tra thời gian, nonce và miền giá trị.
-void handleIncomingCommand(const char* payload) {
+// payload là JSON đã qua kiểm tra chữ ký. Hàm còn kiểm tra thời gian, nonce và
+// miền giá trị.
+void handleIncomingCommand(const char *payload) {
   JsonDocument doc;
   DeserializationError error = deserializeJson(doc, payload);
-  if (error) return;
+  if (error)
+    return;
 
-  // Chống phát lại: lệnh phải mới (lệch <= 120 s so với giờ NTP) và nonce chưa từng dùng.
+  // Chống phát lại: lệnh phải mới (lệch <= 120 s so với giờ NTP) và nonce chưa
+  // từng dùng.
   if (!clockSynced()) {
     Serial.println("[MQTT CMD] Tu choi: dong ho chua dong bo NTP");
     return;
   }
   const long long tsMs = doc["ts"] | 0LL;
-  const char* nonce = doc["nonce"] | "";
+  const char *nonce = doc["nonce"] | "";
   const long long skew = (long long)time(nullptr) - tsMs / 1000;
   const size_t nonceLen = strlen(nonce);
   if (tsMs <= 0 || skew > CMD_MAX_SKEW_SEC || skew < -CMD_MAX_SKEW_SEC) {
@@ -606,50 +663,58 @@ void handleIncomingCommand(const char* payload) {
     return;
   }
   if (nonceLen < 8 || nonceLen > 32 || nonceSeen(nonce)) {
-    Serial.println("[MQTT CMD] Tu choi: nonce khong hop le hoac da dung (phat lai)");
+    Serial.println(
+        "[MQTT CMD] Tu choi: nonce khong hop le hoac da dung (phat lai)");
     return;
   }
   rememberNonce(nonce);
 
-  const char* cmd = doc["cmd"] | "";
+  const char *cmd = doc["cmd"] | "";
 
   if (strcmp(cmd, "set") == 0) {
-    const char* targetId = doc["id"] | "";
+    const char *targetId = doc["id"] | "";
     for (int i = 0; i < NUM_SHELVES; i++) {
       if (isShelfMatch(targetId, shelves[i].id)) {
         // Kiểm tra miền giá trị trước khi ghi Flash.
         if (!doc["name"].isNull()) {
           String newName = doc["name"].as<String>();
-          if (newName.length() == 0 || newName.length() > 32) return;
+          if (newName.length() == 0 || newName.length() > 32)
+            return;
           shelves[i].name = newName;
         }
         if (!doc["unit"].isNull()) {
           float unit = doc["unit"].as<float>();
-          if (!(unit >= 1 && unit <= 50000)) return;
+          if (!(unit >= 1 && unit <= 50000))
+            return;
           shelves[i].unit_weight = unit;
         }
         if (!doc["min"].isNull()) {
           int minQty = doc["min"].as<int>();
-          if (minQty < 0 || minQty > 999) return;
+          if (minQty < 0 || minQty > 999)
+            return;
           shelves[i].min_qty = minQty;
         }
 
         saveShelfConfig(i);
 
-        shelves[i].current_qty = (shelves[i].unit_weight > 0) ? round(shelves[i].current_weight / shelves[i].unit_weight) : 0;
-        shelves[i].is_low_stock = (shelves[i].current_qty <= shelves[i].min_qty);
+        shelves[i].current_qty =
+            (shelves[i].unit_weight > 0)
+                ? round(shelves[i].current_weight / shelves[i].unit_weight)
+                : 0;
+        shelves[i].is_low_stock =
+            (shelves[i].current_qty <= shelves[i].min_qty);
         digitalWrite(shelves[i].led_pin, shelves[i].is_low_stock ? HIGH : LOW);
 
         Serial.printf("[CMD SET] Kệ %s: Tên=%s, Đơn vị=%.0fg, Min=%d\n",
-                      shelves[i].id, shelves[i].name.c_str(), shelves[i].unit_weight, shelves[i].min_qty);
+                      shelves[i].id, shelves[i].name.c_str(),
+                      shelves[i].unit_weight, shelves[i].min_qty);
         updateDisplays();
         publishTelemetry();
         return;
       }
     }
-  }
-  else if (strcmp(cmd, "tare") == 0) {
-    const char* targetId = doc["id"] | "";
+  } else if (strcmp(cmd, "tare") == 0) {
+    const char *targetId = doc["id"] | "";
     for (int i = 0; i < NUM_SHELVES; i++) {
       if (isShelfMatch(targetId, shelves[i].id)) {
         readShelfScale(i);
@@ -657,7 +722,8 @@ void handleIncomingCommand(const char* payload) {
         saveTareOffset(i);
         shelves[i].current_weight = 0;
         shelves[i].current_qty = 0;
-        shelves[i].is_low_stock = (shelves[i].current_qty <= shelves[i].min_qty);
+        shelves[i].is_low_stock =
+            (shelves[i].current_qty <= shelves[i].min_qty);
         digitalWrite(shelves[i].led_pin, shelves[i].is_low_stock ? HIGH : LOW);
         Serial.printf("[CMD TARE] Đã Tare 0g cho kệ %s\n", shelves[i].id);
         updateDisplays();
@@ -665,13 +731,12 @@ void handleIncomingCommand(const char* payload) {
         return;
       }
     }
-  }
-  else if (strcmp(cmd, "status") == 0) {
+  } else if (strcmp(cmd, "status") == 0) {
     publishTelemetry();
   }
 }
 
-void mqttCallback(char* topic, byte* payload, unsigned int length) {
+void mqttCallback(char *topic, byte *payload, unsigned int length) {
   (void)topic;
   static char msgBuffer[512];
   static char verified[512];
@@ -683,7 +748,8 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   msgBuffer[length] = '\0';
 
   if (!hmacConfigured) {
-    Serial.println("[MQTT CMD] Tu choi: chua cau hinh SHELF_HMAC_KEY (>= 16 ky tu)");
+    Serial.println(
+        "[MQTT CMD] Tu choi: chua cau hinh SHELF_HMAC_KEY (>= 16 ky tu)");
     return;
   }
   if (!verifySignedMessage(msgBuffer, length, verified, sizeof(verified))) {
@@ -694,12 +760,14 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 }
 
 bool reconnectMQTT() {
-  if (mqttClient.connected()) return true;
+  if (mqttClient.connected())
+    return true;
 
-  String clientId = "ESP32_SmartShelf_5Tiers_" + String((uint32_t)ESP.getEfuseMac(), HEX);
+  String clientId =
+      "ESP32_SmartShelf_5Tiers_" + String((uint32_t)ESP.getEfuseMac(), HEX);
   bool ok = (mqtt_user[0] != '\0')
-              ? mqttClient.connect(clientId.c_str(), mqtt_user, mqtt_pass)
-              : mqttClient.connect(clientId.c_str());
+                ? mqttClient.connect(clientId.c_str(), mqtt_user, mqtt_pass)
+                : mqttClient.connect(clientId.c_str());
   if (ok) {
     mqttClient.subscribe(TOPIC_CMD);
     publishTelemetry();
@@ -727,7 +795,8 @@ void setup() {
 #endif
   }
 
-  // 2. Khởi tạo 5 module HX711 độc lập (mỗi kệ 1 cặp DT/SCK riêng) và 5 LED cảnh báo
+  // 2. Khởi tạo 5 module HX711 độc lập (mỗi kệ 1 cặp DT/SCK riêng) và 5 LED
+  // cảnh báo
   for (int i = 0; i < NUM_SHELVES; i++) {
     pinMode(shelves[i].led_pin, OUTPUT);
     digitalWrite(shelves[i].led_pin, LOW);
@@ -749,23 +818,29 @@ void setup() {
   // 6. Đồng bộ giờ NTP (cần cho kiểm tra chứng chỉ TLS và chống phát lại lệnh)
   configTime(0, 0, "pool.ntp.org", "time.google.com", "time.cloudflare.com");
   unsigned long ntpStart = millis();
-  while (!clockSynced() && millis() - ntpStart < 6000) delay(200);
+  while (!clockSynced() && millis() - ntpStart < 6000)
+    delay(200);
   if (clockSynced()) {
     Serial.println("[NTP] Da dong bo gio");
   } else if (syncTimeViaHttpsFallback()) {
     Serial.println("[TIME] Da dong bo gio qua HTTPS (du phong NTP)");
   } else {
-    Serial.println("[NTP] Chua dong bo; lenh MQTT se bi tu choi den khi co gio");
+    Serial.println(
+        "[NTP] Chua dong bo; lenh MQTT se bi tu choi den khi co gio");
   }
 
-  // 7. Cấu hình Telegram Client: kiểm tra chứng chỉ api.telegram.org (Go Daddy Root G2)
+  // 7. Cấu hình Telegram Client: kiểm tra chứng chỉ api.telegram.org (Go Daddy
+  // Root G2)
   secured_client.setCACert(TELEGRAM_CERTIFICATE_ROOT);
   secured_client.setTimeout(3000);
 
   if (telegramConfigured) {
     String bootMsg = "🏪 *[TIỆM TẠP HÓA 4.0 - 5 KỆ HÀNG]*\n"
-                     "Hệ thống đã khởi động thành công với 5 cảm biến HX711 độc lập và 5 màn hình ESL!\n"
-                     "- IP thiết bị: `" + WiFi.localIP().toString() + "`\n"
+                     "Hệ thống đã khởi động thành công với 5 cảm biến HX711 "
+                     "độc lập và 5 màn hình ESL!\n"
+                     "- IP thiết bị: `" +
+                     WiFi.localIP().toString() +
+                     "`\n"
                      "- Gửi /status để kiểm tra tồn kho.";
     sendTelegramToAll(bootMsg);
   } else {
@@ -778,15 +853,18 @@ void setup() {
   espClient.setTimeout(5000);
 #endif
   if (!hmacConfigured) {
-    Serial.println("[BAO MAT] CANH BAO: SHELF_HMAC_KEY chua cau hinh (>= 16 ky tu): "
-                   "telemetry khong ky, moi lenh MQTT bi tu choi");
+    Serial.println(
+        "[BAO MAT] CANH BAO: SHELF_HMAC_KEY chua cau hinh (>= 16 ky tu): "
+        "telemetry khong ky, moi lenh MQTT bi tu choi");
   }
   mqttClient.setServer(mqtt_server, mqtt_port);
   mqttClient.setCallback(mqttCallback);
   if (!mqttClient.setBufferSize(MQTT_BUFFER_SIZE)) {
-    Serial.printf("[MQTT] LOI: khong cap phat duoc bo dem %u byte\n", (unsigned)MQTT_BUFFER_SIZE);
+    Serial.printf("[MQTT] LOI: khong cap phat duoc bo dem %u byte\n",
+                  (unsigned)MQTT_BUFFER_SIZE);
   }
-  // Đọc cảm biến lần đầu trước khi gửi telemetry khởi động để tránh gói tin rỗng mâu thuẫn
+  // Đọc cảm biến lần đầu trước khi gửi telemetry khởi động để tránh gói tin
+  // rỗng mâu thuẫn
   if (readAllScales()) {
     updateDisplays();
   }
@@ -811,7 +889,8 @@ void loop() {
     mqttClient.loop();
   }
 
-  // 2. Kiểm tra lệnh từ Telegram Bot (giãn chu kỳ 15s để không làm nghẽn MQTT trên Wokwi)
+  // 2. Kiểm tra lệnh từ Telegram Bot (giãn chu kỳ 15s để không làm nghẽn MQTT
+  // trên Wokwi)
   if (now - lastTelegramCheck > telegramCheckInterval) {
     lastTelegramCheck = now;
     if (WiFi.status() == WL_CONNECTED && telegramConfigured) {
@@ -827,7 +906,8 @@ void loop() {
   if (now - lastTelemetryTime > telemetryInterval) {
     lastTelemetryTime = now;
 
-    // Đọc độc lập từng cảm biến: 1 cảm biến bận không chặn 4 cảm biến còn lại hay MQTT.
+    // Đọc độc lập từng cảm biến: 1 cảm biến bận không chặn 4 cảm biến còn lại
+    // hay MQTT.
     readAllScales();
 
     // Cập nhật 5 màn hình OLED ESL riêng biệt
